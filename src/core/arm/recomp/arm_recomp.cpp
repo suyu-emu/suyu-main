@@ -2,41 +2,50 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
+#include <limits>
 #include <map>
-#include <thread>
+#include <mutex>
+#include <optional>
 #include <string>
-#include <unordered_map>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include <openssl/evp.h>
+
 #include "common/logging/log.h"
-#include "common/page_table.h"
-#include "common/string_util.h"
 #include "common/fs/path_util.h"
-#include "core/arm/recomp/arm_recomp.h"
-#include "core/arm/recomp/guest_fp_env.h"
-#include "core/arm/recomp/recomp_gap_session.h"
-#include "core/arm/recomp/recomp_diagnostic_sampler.h"
-#include "core/arm/recomp/recomp_image_abi.h"
-#include "core/core.h"
-#include "core/core_timing.h"
-#include "core/hle/kernel/k_thread.h"
-#include "core/hle/kernel/k_lock_trace.h"
-#include "core/hle/kernel/k_process.h"
-#include "core/hardware_properties.h"
+#include "common/page_table.h"
 #include "core/arm/debug.h"
 #ifndef SUYU_NO_JIT
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
-#endif
 #include "core/arm/exclusive_monitor.h"
+#include "core/arm/recomp/arm_recomp.h"
+#include "core/arm/recomp/recomp_diagnostic_sampler.h"
+#include "core/arm/recomp/recomp_gap_session.h"
+#include "core/arm/recomp/recomp_gaps.h"
+#include "core/core.h"
+#include "core/core_timing.h"
+#include "core/hardware_properties.h"
+#include "core/hle/kernel/k_memory_block.h"
+#include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
+#include "core/loader/loader.h"
 #include "core/memory.h"
+#include "core/recompiler/nso_dynamic.h"
+#include "core/recompiler/nso_relocation_transaction.h"
+#include "core/recompiler/nso_relocations.h"
+#include "core/recompiler/nso_symbols.h"
 
 namespace Core {
 
@@ -117,19 +126,6 @@ struct RecompHostMem {
     u64 address_space_max;
     // Reserved for layout compatibility; ABI 5 never reads this slot.
     const u64* guard_generation;
-    // Page attribute tag layout and values, read out of Common::PageType rather
-    // than restated, so the generated C side cannot drift from this one. The
-    // inline fast path only fires on an exact page_type_memory match, so a
-    // stale tag would inline stores to pages the rasterizer has cached, which
-    // is a silent GPU read of stale memory.
-    u64 page_type_mask;
-    u64 page_type_memory;
-    u64 page_type_debug;
-    u64 page_type_rasterizer_cached;
-    // Guest-memory access counters (see RecompGuestMemCounter in the emitter).
-    // Bumped with relaxed atomics from guest threads, so these are atomic here
-    // too and are read only when the metrics snapshot is taken.
-    std::atomic<u64>* counters;
 };
 
 // This struct is duplicated by hand in the emitter (arm64_to_c.h, RuntimeH's
@@ -150,12 +146,7 @@ static_assert(offsetof(RecompHostMem, page_bits) == 88);
 static_assert(offsetof(RecompHostMem, pointer_mask) == 96);
 static_assert(offsetof(RecompHostMem, address_space_max) == 104);
 static_assert(offsetof(RecompHostMem, guard_generation) == 112);
-static_assert(offsetof(RecompHostMem, page_type_mask) == 120);
-static_assert(offsetof(RecompHostMem, page_type_memory) == 128);
-static_assert(offsetof(RecompHostMem, page_type_debug) == 136);
-static_assert(offsetof(RecompHostMem, page_type_rasterizer_cached) == 144);
-static_assert(offsetof(RecompHostMem, counters) == 152);
-static_assert(sizeof(RecompHostMem) == 160);
+static_assert(sizeof(RecompHostMem) == 120);
 
 // Nothing links these two builds together, so the shared layout is pinned on
 // both sides: the generated runtime asserts the same four offsets against its
@@ -362,9 +353,14 @@ constexpr u64 kNoPendingSvc = ~0ULL;
 // with this parked its PC on an instruction the decoder cannot translate and
 // is asking for that address to be executed by the interpreter fallback.
 constexpr int kHaltUnhandled = 2;
+} // namespace
+
+namespace {
+
 // Mirrors RECOMP_HALT_BREAKPOINT. PC already names the faulting instruction.
 constexpr int kHaltBreakpoint = 3;
 constexpr int kHaltIcIvau = 4;
+
 std::atomic<bool> g_code_guard_ready{false};
 // ABI 6 (FM1). Set by the loader once every module passed the handshake, before
 // any guest thread runs. SUYU_RECOMP_FASTMEM=0 keeps the fast path off anyway.
@@ -379,60 +375,19 @@ const bool kGuardGenDisabled = [] {
     return e && *e == '0';
 }();
 // ABI 6 feature FPX1. Set by the loader once every module passed the FPX1
-// handshake, before any guest thread runs. While set, generated code may keep
-// native FP results, which is exact only in the host FP mode guest_fp_env.h
-// describes; RunThread puts every guest-core thread in that mode and checks it
-// on each dispatch. SUYU_RECOMP_FPX=0 sets the kill-switch bit instead.
+// handshake, before any guest thread runs. SUYU_RECOMP_FPX=0 turns the fast
+// paths off through the kill-switch bit.
 std::atomic<bool> g_fpx_ready{false};
-const bool kFpxDisabled = [] {
-    const char* e = std::getenv("SUYU_RECOMP_FPX");
-    return e && *e == '0';
-}();
 // Bit 32 of the context's fpcr: host-owned, above the 32-bit guest register.
 // FPX1 code masks it out of MRS/MSR FPCR and takes the exact path while it is
 // set. Only an all-FPX1 bundle is loaded, so no module can read it.
 constexpr u64 kFpxInhibit = u64{1} << 32;
-std::atomic<u64> g_fpx_env_repairs{0};
-
-u64 FpxInhibitBits() {
-    return kFpxDisabled && g_fpx_ready.load(std::memory_order_acquire) ? kFpxInhibit : 0;
-}
-bool FpxActive() {
-    return !kFpxDisabled && g_fpx_ready.load(std::memory_order_acquire);
-}
-// Puts this thread's FP mode back where FPX1 code needs it; logged the first
-// time, since something on a guest-core thread (a host callback, an injected
-// library) changed it.
-void RepairFpEnv(const char* where) {
-    if (RecompFpEnv::Ensure() &&
-        g_fpx_env_repairs.fetch_add(1, std::memory_order_relaxed) == 0) {
-        LOG_WARNING(Core_ARM, "recomp: host FP mode was not the one FPX1 code needs ({}); restored",
-                    where);
-    }
-}
 std::atomic<u64> g_forced_cutoff_pc{0};
 std::atomic<u64> g_forced_cutoff_blocks{0};
 
-// An unresolved GOT/JUMP_SLOT relocation used to be left untouched, which
-// means a call through it branches to whatever the raw NSO file already had
-// sitting in that GOT slot - typically a small placeholder/addend value the
-// static linker left for a symbol it expected the *dynamic* linker to fill
-// in later (lazy-binding stub offset, or just zero-adjacent garbage), not a
-// real address. The guest's BLR then lands on that small value directly -
-// e.g. 0xe7ff0 - which is unmapped, and the JIT fallback that "No recompiled
-// block" hands off to can't execute there either, so the whole thread dies.
-// Every unresolved slot is patched to this fixed, recognizable sentinel
-// instead: the dispatch loop below special-cases it as an immediate "return
-// to caller" (PC = LR) rather than a real guest address, so a genuinely
-// call-but-never-actually-invoked unresolved import (the common case - most
-// entries in a large import table exist for code paths a given boot never
-// takes) fails soft instead of crashing the thread outright.
-constexpr u64 kUnresolvedImportTrap = 0xFFFF'FFFF'0000'0000ULL;
-} // namespace
-
-namespace {
 std::atomic<RecompLookupFn> g_recomp_lookup{nullptr};
-std::atomic<RecompBaseFn> g_recomp_base_setter{nullptr};
+std::atomic<RecompBindFn> g_recomp_binder{nullptr};
+std::atomic<RecompBindCheckFn> g_recomp_bind_check{nullptr};
 std::mutex g_process_init_lock;
 std::atomic<RecompPrepareFn> g_recomp_prepare{nullptr};
 
@@ -492,27 +447,6 @@ struct RecompCounters {
 };
 
 RecompCounters g_counters;
-
-/// Guest memory accesses resolved by the generated code's page-table fast path,
-/// in GuestMemCounter order.
-///
-/// One contiguous run rather than four named members, because the generated C
-/// reaches them through a bare `uint64_t*`. A struct gives no guarantee its
-/// members are adjacent, so handing one over would interleave the C side's
-/// writes with padding.
-struct GuestMemCounters {
-    std::atomic<u64> slots[suyu::recomp::kRecompGuestMemCounterCount]{
-        std::atomic<u64>{0}, std::atomic<u64>{0}, std::atomic<u64>{0}, std::atomic<u64>{0}};
-
-    static_assert(sizeof(slots) / sizeof(slots[0]) ==
-                  static_cast<std::size_t>(suyu::recomp::kRecompGuestMemCounterCount));
-    static_assert(std::atomic<u64>::is_always_lock_free,
-                  "guest-memory counters are bumped without a lock from guest threads");
-
-    std::atomic<u64>* data() { return slots; }
-};
-
-GuestMemCounters g_guest_mem;
 std::array<std::atomic<u64>, 4> g_current_pcs{};
 std::atomic<int> g_live_instances{0};
 std::mutex g_snapshot_lock;
@@ -769,6 +703,14 @@ void SetRecompLookup(RecompLookupFn lookup) {
     g_recomp_lookup.store(lookup, std::memory_order_release);
 }
 
+void SetRecompBinder(RecompBindFn binder) {
+    g_recomp_binder.store(binder, std::memory_order_release);
+}
+
+void SetRecompBindCheck(RecompBindCheckFn check) {
+    g_recomp_bind_check.store(check, std::memory_order_release);
+}
+
 void SetRecompLongSlices(bool enabled) {
     g_recomp_chain_budget.store(enabled ? 4096 : 32, std::memory_order_relaxed);
 }
@@ -795,6 +737,10 @@ void SetRecompFastmemReady(bool ready) {
     g_fastmem_ready.store(ready, std::memory_order_release);
 }
 
+bool IsRecompFastmemReady() {
+    return g_fastmem_ready.load(std::memory_order_acquire);
+}
+
 RecompFpxLayout GetRecompFpxLayout() {
     return RecompFpxLayout{
         static_cast<u32>(offsetof(GuestContextView, fpcr)),
@@ -809,10 +755,6 @@ void SetRecompFpxReady(bool ready) {
 
 bool IsRecompFpxReady() {
     return g_fpx_ready.load(std::memory_order_acquire);
-}
-
-bool IsRecompFastmemReady() {
-    return g_fastmem_ready.load(std::memory_order_acquire);
 }
 
 namespace {
@@ -893,10 +835,6 @@ bool SetRecompGuardGenModules(std::vector<RecompGuardGen::Module> modules) {
     return enabled;
 }
 
-void SetRecompBaseSetter(RecompBaseFn setter) {
-    g_recomp_base_setter.store(setter, std::memory_order_release);
-}
-
 RecompLiveStats GetRecompLiveStats() {
     return RecompLiveStats{
         TotalStaticBlocks(),
@@ -914,20 +852,6 @@ RecompLiveStats GetRecompLiveStats() {
     };
 }
 
-RecompGuestMemStats GetRecompGuestMemStats() {
-    using namespace suyu::recomp;
-    return RecompGuestMemStats{
-        g_guest_mem.slots[static_cast<std::size_t>(GuestMemCounter::FastPathHits)].load(
-            std::memory_order_relaxed),
-        g_guest_mem.slots[static_cast<std::size_t>(GuestMemCounter::GpuTracked)].load(
-            std::memory_order_relaxed),
-        g_guest_mem.slots[static_cast<std::size_t>(GuestMemCounter::Debug)].load(
-            std::memory_order_relaxed),
-        g_guest_mem.slots[static_cast<std::size_t>(GuestMemCounter::Other)].load(
-            std::memory_order_relaxed),
-    };
-}
-
 void SetRecompPrepareCallback(RecompPrepareFn callback) {
     g_recomp_prepare.store(callback, std::memory_order_release);
 }
@@ -940,8 +864,41 @@ RecompLookupFn GetRecompLookup() {
     return g_recomp_lookup.load(std::memory_order_acquire);
 }
 
+class ArmRecompProcessState {
+public:
+    enum class Initialization {
+        Uninitialized,
+        Ready,
+        FallbackOnly,
+        Fatal,
+    };
+
+    std::once_flag initialize_once;
+    std::once_flag announce_once;
+    Loader::AppLoader::Modules modules;
+    Initialization initialization{Initialization::Uninitialized};
+    // Published only after the generated images have been identity-checked and
+    // (for a single NSO) their relocations committed. Loader-time cache flushes
+    // before this point describe the original image and must not disable AOT.
+    std::atomic<bool> static_image_published{false};
+    // Generated native code is immutable. Once the guest changes executable
+    // code, there is no safe per-block repair yet, so every core must remain on
+    // Dynarmic for the rest of this process.
+    std::atomic<bool> force_jit{false};
+    std::string error;
+    bool relocations_committed{};
+    u64 relocation_writes{};
+    u64 finalization_writes{};
+};
+
+std::shared_ptr<ArmRecompProcessState> CreateArmRecompProcessState() {
+    return std::make_shared<ArmRecompProcessState>();
+}
+
 struct ArmRecomp::Impl {
-    Impl(System& system_, RecompLookupFn lookup_) : system{system_}, lookup{lookup_} {
+    Impl(System& system_, RecompLookupFn lookup_,
+         std::shared_ptr<ArmRecompProcessState> process_state_)
+        : system{system_}, lookup{lookup_}, process_state{std::move(process_state_)} {
         std::memset(&ctx, 0, sizeof(ctx));
         ctx.pending_svc = kNoPendingSvc;
         // Point the recompiled code at the emulator's address space.
@@ -958,7 +915,6 @@ struct ArmRecomp::Impl {
         // fields stay null and every access takes the callback path.
         bridge.page_entries = nullptr;
         bridge.guard_generation = nullptr;
-        bridge.counters = g_guest_mem.data();
         ctx.host_mem = &bridge;
     }
 
@@ -1057,16 +1013,6 @@ struct ArmRecomp::Impl {
         bridge.page_bits = view.page_bits;
         bridge.pointer_mask = view.pointer_mask;
         bridge.address_space_max = view.address_space_max;
-        // Derived from PageInfo itself rather than written as literals, for the
-        // reason given on the struct: the C fast path gates on an exact
-        // page_type_memory match, so a tag that drifted from the enum would
-        // stop invalidating rasterizer-cached pages.
-        bridge.page_type_mask =
-            static_cast<u64>((uintptr_t{1} << Common::PageTable::ATTRIBUTE_BITS) - 1);
-        bridge.page_type_memory = static_cast<u64>(Common::PageType::Memory);
-        bridge.page_type_debug = static_cast<u64>(Common::PageType::DebugMemory);
-        bridge.page_type_rasterizer_cached =
-            static_cast<u64>(Common::PageType::RasterizerCachedMemory);
         if (kSlowPathAbove != 0 && kSlowPathAbove < bridge.address_space_max &&
             TotalStaticBlocks() >= kSlowPathAfterBlocks) {
             bridge.address_space_max = kSlowPathAbove;
@@ -1227,426 +1173,393 @@ struct ArmRecomp::Impl {
         }
     }
 
-    /// Base address of the module containing `pc`, so an address can be turned
-    /// into the module-relative offset a recompiled image is keyed by. The
-    /// module list is fixed once the process is running, so it is read once.
-    u64 ModuleBaseFor(Kernel::KThread* thread, u64 pc) {
-        if (!modules_read) {
-            modules_read = true;
-            if (auto* process = thread->GetOwnerProcess()) {
-                modules = FindModules(process);
-                g_counters.RecordModules(modules);
-                // Now that the loader has placed everything, tell each image
-                // where its own module went.
-                if (const auto setter = g_recomp_base_setter.load(std::memory_order_acquire)) {
-                    // modules is keyed by base, so iteration is load order.
-                    size_t index = 0;
-                    for (const auto& [module_base, name] : modules) {
-                        setter(index++, name.c_str(), module_base);
-                    }
-                }
-            }
-        }
-        u64 base = 0;
-        for (const auto& [module_base, name] : modules) {
-            if (pc >= module_base && module_base >= base) {
-                base = module_base;
-            }
-        }
-        return base;
-    }
+    using Initialization = ArmRecompProcessState::Initialization;
 
-    // Is `pc` inside the main module? There is no module literally named
-    // "main" - Smash's is `cross2_Release.nss` - so it is identified by load
-    // order instead: the NSO layout is rtld, main, subsdk*, sdk, and `modules`
-    // is keyed by base, so main is the second entry. The next base bounds it.
-    bool PcInMainModule(u64 pc) const {
-        if (modules.size() < 2) {
-            return false;
-        }
-        auto it = std::next(modules.begin());
-        const auto next = std::next(it);
-        const u64 end = (next != modules.end()) ? next->first : it->first + 0x10000000ULL;
-        return pc >= it->first && pc < end;
-    }
-
-    struct DynInfo {
-        u64 mod_base = 0;
-        u64 rela_va = 0, rela_sz = 0, rela_ent = 24, rela_sz_va = 0;
-        u64 jmprel_va = 0, jmprel_sz = 0, jmprel_ent = 24, jmprel_sz_va = 0;
-        u64 symtab_va = 0, strtab_va = 0;
-        // Address of a harmless "return 0" stub inside this module's own text,
-        // used as the target for every import that could not be resolved.
-        u64 trap_va = 0;
-        std::string name;
+    struct LiveModuleMemory {
+        Core::Memory::Memory* memory{};
+        u64 base{};
+        u64 image_size{};
     };
 
-    // Find an existing `mov x0, #0; ret` (or failing that, a bare `ret`) in a
-    // module's text and hand back its address.
-    //
-    // Unresolved imports have to point somewhere, and the address has to be one
-    // BOTH execution engines can survive: the recompiled dispatcher can
-    // special-case a magic sentinel, but the dynarmic fallback cannot - it just
-    // tries to translate the address and dies with "cannot execute instruction
-    // at unmapped address". Reusing a real instruction pair the module already
-    // contains sidesteps that entirely: it is mapped, executable, and returns to
-    // the caller under any engine, with no per-engine handling and nothing
-    // written into guest memory. Most entries in a large import table exist for
-    // code paths a given boot never takes, so failing soft here is what keeps a
-    // partially-resolvable module bootable at all.
-    u64 FindReturnStub(u64 mod_base) {
-        auto& mem = system.ApplicationMemory();
-        constexpr u32 kMovX0Zero = 0xD2800000, kRet = 0xD65F03C0;
-        // Text sits at the front of every NSO; a module without a matching pair
-        // in its first megabyte does not have one worth scanning further for.
-        constexpr u64 kScanLimit = 0x100000;
-        u64 bare_ret = 0;
-        for (u64 off = 0; off < kScanLimit; off += 4) {
-            const u32 insn = mem.Read32(mod_base + off);
-            if (insn == kRet) {
-                if (!bare_ret) bare_ret = mod_base + off;
-            } else if (insn == kMovX0Zero && mem.Read32(mod_base + off + 4) == kRet) {
-                return mod_base + off;
-            }
+    struct WritableRegion {
+        u64 address{};
+        u64 end{};
+
+        bool Contains(u64 candidate, u64 size) const {
+            return candidate >= address && candidate <= end && size <= end - candidate;
         }
-        return bare_ret;
+    };
+
+    static bool RangeFits(u64 offset, u64 size, u64 limit) {
+        return offset <= limit && size <= limit - offset;
     }
 
-    // Locate a module's MOD0 header and parse its .dynamic section. Returns
-    // false if this module has no MOD0 (nothing to relocate).
-    bool ParseDynamic(u64 mod_base, DynInfo& out) {
-        auto& mem = system.ApplicationMemory();
-        // MOD0 magic "MOD0" = 0x30444F4D. It sits at the start of rodata
-        // (typically mod+0x2000 for rtld), but the actual location is pointed
-        // to by a 4-byte offset at mod+4 (per NSO ABI). Scan the first few KB.
-        u64 mod0_va = 0;
-        for (u64 off = 0; off < 0x4000; off += 4) {
-            if (mem.Read32(mod_base + off) == 0x30444F4Du) {
-                mod0_va = mod_base + off;
-                break;
-            }
+    static bool AddAddress(u64 base, u64 offset, u64& result) {
+        if (offset > std::numeric_limits<u64>::max() - base) {
+            return false;
         }
-        if (!mod0_va) return false;
-
-        // MOD0 layout: magic(4), dyn_offset(4), bss_start(4), bss_end(4)
-        // dyn_offset is relative to the MOD0 header itself.
-        const u32 dyn_rel_off = mem.Read32(mod0_va + 4);
-        const u64 dyn_va = mod0_va + dyn_rel_off;
-
-        constexpr u32 DT_NULL = 0, DT_PLTRELSZ = 2, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7,
-                       DT_RELASZ = 8, DT_RELAENT = 9, DT_PLTREL = 20, DT_JMPREL = 23,
-                       DT_REL_TAG = 17;
-        out.mod_base = mod_base;
-        u64 pltrel_kind = DT_RELA; // default per AArch64 ABI (RELA, not REL)
-        for (u64 p = dyn_va; ; p += 16) {
-            const u64 tag = mem.Read64(p);
-            const u64 val = mem.Read64(p + 8);
-            if (tag == DT_NULL) break;
-            if (tag == DT_RELA)     out.rela_va    = mod_base + val;
-            if (tag == DT_RELASZ)   { out.rela_sz = val; out.rela_sz_va = p + 8; }
-            if (tag == DT_RELAENT)  out.rela_ent   = val;
-            if (tag == DT_JMPREL)   out.jmprel_va  = mod_base + val;
-            if (tag == DT_PLTRELSZ) { out.jmprel_sz = val; out.jmprel_sz_va = p + 8; }
-            if (tag == DT_PLTREL)   pltrel_kind    = val;
-            if (tag == DT_SYMTAB)   out.symtab_va  = mod_base + val;
-            if (tag == DT_STRTAB)   out.strtab_va  = mod_base + val;
-            if (p - dyn_va > 0x1000) break; // safety
-        }
-        // DT_PLTREL says whether JMPREL uses 16-byte REL entries (no addend)
-        // instead of 24-byte RELA - vanishingly rare on AArch64, but assuming
-        // RELA unconditionally would silently misalign every read if a
-        // module did use it. Checked after the loop since DT_PLTREL can
-        // appear either before or after the entries it describes.
-        out.jmprel_ent = (pltrel_kind == DT_REL_TAG) ? 16 : 24;
+        result = base + offset;
         return true;
     }
 
-    // Read a symbol's name (from .dynstr) and value for GLOB_DAT/JUMP_SLOT
-    // resolution. Elf64_Sym: st_name(4) st_info(1) st_other(1) st_shndx(2)
-    // st_value(8) st_size(8) = 24 bytes.
-    struct SymInfo {
-        std::string name;
-        u64 value = 0;
-        bool defined = false;
-        bool weak = false;
-    };
-    SymInfo ReadSymbol(const DynInfo& d, u32 index) {
-        auto& mem = system.ApplicationMemory();
-        SymInfo s;
-        if (!d.symtab_va) return s;
-        const u64 sym_va = d.symtab_va + static_cast<u64>(index) * 24;
-        const u32 name_off = mem.Read32(sym_va);
-        // st_shndx is a 2-byte field at offset 6 (st_name(4) st_info(1)
-        // st_other(1) st_shndx(2) st_value(8) st_size(8)) - reading 4 bytes
-        // here previously spilled into st_value's low bytes, corrupting the
-        // defined/undefined check for essentially every symbol whose value
-        // had nonzero low 16 bits.
-        const u16 shndx = mem.Read16(sym_va + 6);
-        s.value = mem.Read64(sym_va + 8);
-        s.defined = shndx != 0; // SHN_UNDEF == 0
-        // st_info is the byte at +4; the binding is its high nibble.
-        // STB_WEAK == 2. An undefined weak symbol must resolve to 0, which is
-        // how the guest's own rtld leaves it - see the fallthrough below.
-        s.weak = (static_cast<u8>(mem.Read8(sym_va + 4)) >> 4) == 2;
-        if (d.strtab_va) {
-            std::string name;
-            for (u64 i = 0; i < 512; ++i) {
-                const u8 c = static_cast<u8>(mem.Read8(d.strtab_va + name_off + i));
-                if (!c) break;
-                name.push_back(static_cast<char>(c));
-            }
-            s.name = std::move(name);
+    static bool ReadModuleMemory(const void* user, u64 module_address, std::span<u8> destination) {
+        const auto& module = *static_cast<const LiveModuleMemory*>(user);
+        u64 address = 0;
+        if (module.memory == nullptr ||
+            !RangeFits(module_address, destination.size(), module.image_size) ||
+            !AddAddress(module.base, module_address, address)) {
+            return false;
         }
-        return s;
+        return module.memory->ReadBlock(Kernel::KProcessAddress{address}, destination.data(),
+                                        destination.size());
     }
 
-    // Every module's exported (defined) symbols, keyed by name, so
-    // GLOB_DAT/JUMP_SLOT relocations that reference another module's symbol
-    // (e.g. main calling into sdk, or rtld exporting to everything) can be
-    // resolved. Built once, across every module, before any relocation
-    // actually writes anything - a relocation processed before its target
-    // module's exports are indexed would silently resolve to nothing.
-    void IndexExports(const DynInfo& d, std::unordered_map<std::string, u64>& out) {
-        if (!d.symtab_va || !d.strtab_va) return;
-        // No count is stored in .dynamic for a plain DT_SYMTAB (that's normally
-        // DT_HASH/DT_GNU_HASH territory), but .dynsym and .dynstr are laid out
-        // back to back in every Switch module observed so far, so the gap
-        // between them is a reliable entry count - far more so than guessing
-        // from name-offset values, which was cutting exports short before
-        // rtld's own required symbols were reached (18 unresolved externals
-        // for rtld itself were enough to trigger its self-abort).
-        u32 max_index = 8192;
-        if (d.strtab_va > d.symtab_va) {
-            const u64 span = d.strtab_va - d.symtab_va;
-            max_index = static_cast<u32>(std::min<u64>(span / 24, 65536));
+    static bool ReadTransactionMemory(void* user, u64 address, std::span<u8> destination) {
+        auto& memory = *static_cast<Core::Memory::Memory*>(user);
+        return memory.ReadBlock(Kernel::KProcessAddress{address}, destination.data(),
+                                destination.size());
+    }
+
+    static bool WriteTransactionMemory(void* user, u64 address, std::span<const u8> source) {
+        auto& memory = *static_cast<Core::Memory::Memory*>(user);
+        return memory.WriteBlock(Kernel::KProcessAddress{address}, source.data(), source.size());
+    }
+
+    static bool HashMappedText(Core::Memory::Memory& memory, u64 base, u64 size,
+                               std::array<u8, RecompSha256Size>& digest) {
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context{EVP_MD_CTX_new(),
+                                                                       EVP_MD_CTX_free};
+        if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+            return false;
         }
-        for (u32 i = 1; i < max_index; ++i) { // index 0 is always the null symbol
-            const auto sym = ReadSymbol(d, i);
-            if (sym.defined && !sym.name.empty()) {
-                out.emplace(sym.name, d.mod_base + sym.value);
+
+        std::array<u8, 64 * 1024> buffer{};
+        u64 offset = 0;
+        while (offset < size) {
+            const std::size_t chunk =
+                static_cast<std::size_t>((std::min)(size - offset, u64{buffer.size()}));
+            if (!memory.ReadBlock(Kernel::KProcessAddress{base + offset}, buffer.data(), chunk) ||
+                EVP_DigestUpdate(context.get(), buffer.data(), chunk) != 1) {
+                return false;
             }
+            offset += chunk;
+        }
+
+        unsigned int digest_size = 0;
+        return EVP_DigestFinal_ex(context.get(), digest.data(), &digest_size) == 1 &&
+               digest_size == digest.size();
+    }
+
+    void FailInitialization(Initialization state, std::string error) {
+        process_state->initialization = state;
+        process_state->error = std::move(error);
+        if (state == Initialization::Fatal) {
+            LOG_CRITICAL(Core_ARM, "recomp: process initialization is fatal: {}",
+                         process_state->error);
+        } else {
+            LOG_WARNING(Core_ARM, "recomp: using JIT fallback: {}", process_state->error);
         }
     }
 
-    void ApplyRelocTable(const DynInfo& d, u64 table_va, u64 table_sz, u64 entry_sz,
-                          const std::unordered_map<std::string, u64>& exports, u32& applied,
-                          u32& unresolved) {
-        auto& mem = system.ApplicationMemory();
-        constexpr u32 R_AARCH64_ABS64 = 0x101, R_AARCH64_RELATIVE = 0x403,
-                       R_AARCH64_GLOB_DAT = 0x401, R_AARCH64_JUMP_SLOT = 0x402,
-                       R_AARCH64_IRELATIVE = 0x408;
-        for (u64 p = table_va; p < table_va + table_sz; p += entry_sz) {
-            const u64 r_offset = mem.Read64(p);
-            const u64 r_info   = mem.Read64(p + 8);
-            const u64 r_addend = mem.Read64(p + 16);
-            const u32 r_type = static_cast<u32>(r_info & 0xFFFFFFFF);
-            const u32 r_sym  = static_cast<u32>(r_info >> 32);
-            if (r_type == R_AARCH64_RELATIVE) {
-                mem.Write64(d.mod_base + r_offset, d.mod_base + r_addend);
-                ++applied;
-            } else if (r_type == R_AARCH64_IRELATIVE) {
-                // IRELATIVE (ifunc): r_addend is a RESOLVER function's address,
-                // not the final target - the correct behaviour is to call it
-                // (no args, AAPCS64) and store whatever it returns. Actually
-                // invoking guest code from inside relocation application would
-                // need a full nested-call machinery this backend doesn't have,
-                // so - same as a genuinely-unresolved import - patch to the
-                // trap sentinel instead of leaving the GOT slot as raw
-                // pre-relocation file content. Previously this relocation type
-                // matched none of the branches below and was silently skipped
-                // entirely, which is exactly how a BLR through this slot ended
-                // up jumping to a small leftover file value (e.g. 0xe7ff0)
-                // instead of either a real function or a diagnosable trap.
-                LOG_ERROR(Core_ARM,
-                          "recomp: IRELATIVE relocation at module base={:#x} offset={:#x} not "
-                          "invoked (resolver call unsupported); trapped instead",
-                          d.mod_base, r_offset);
-                mem.Write64(d.mod_base + r_offset, d.trap_va ? d.trap_va : kUnresolvedImportTrap);
-            } else if (r_type == R_AARCH64_GLOB_DAT || r_type == R_AARCH64_JUMP_SLOT ||
-                       r_type == R_AARCH64_ABS64) {
-                const auto sym = ReadSymbol(d, r_sym);
-                // ABS64 is S + A, unlike GLOB_DAT/JUMP_SLOT which are plain S.
-                // It is by far the most common relocation in a C++ module's
-                // .data.rel.ro - every vtable slot, every typeinfo pointer, every
-                // static function-pointer table is one - and skipping it left
-                // those slots holding the raw module-relative symbol value the
-                // linker wrote. A virtual call through such a vtable branches to
-                // that small offset instead of base+offset, which is unmapped:
-                // that is the whole "cannot execute instruction at unmapped
-                // address 0xe7ff0" family of boot crashes.
-                const u64 addend = (r_type == R_AARCH64_ABS64) ? r_addend : 0;
-                // Linker-synthesized section-boundary symbols (__got_start,
-                // __rela_dyn_end, __tbss_align_abs, __EX_start, etc.) describe
-                // the CURRENT module's own layout - they're self-referential,
-                // not imports - but the minimal Switch toolchain often leaves
-                // them marked SHN_UNDEF anyway despite carrying a correct
-                // st_value. A nonzero value on an otherwise-"undefined"
-                // symbol is a strong signal it's one of these, not a genuine
-                // external import (those are left at value 0 with nothing to
-                // point to), so trust it ahead of both the defined check and
-                // cross-module export lookup.
-                u64 synthetic = 0;
-                bool is_synthetic = true;
-                // These describe THIS module's own relocation sections - the
-                // linker leaves them SHN_UNDEF/value-0 in the dynamic symbol
-                // table expecting the loader to patch them in directly from
-                // its own knowledge of where it placed .rela.dyn/.rela.plt,
-                // rather than resolving them like a normal import. We already
-                // parsed those bounds for our own use.
-                if (sym.name == "__rela_dyn_start" || sym.name == "__rel_dyn_start") {
-                    synthetic = d.rela_va;
-                } else if (sym.name == "__rela_dyn_end" || sym.name == "__rel_dyn_end") {
-                    synthetic = d.rela_va + d.rela_sz;
-                } else if (sym.name == "__rela_plt_start" || sym.name == "__rel_plt_start") {
-                    synthetic = d.jmprel_va;
-                } else if (sym.name == "__rela_plt_end" || sym.name == "__rel_plt_end") {
-                    synthetic = d.jmprel_va + d.jmprel_sz;
-                } else {
-                    is_synthetic = false;
+    bool PreflightWritableAddress(Kernel::KProcess& process, u64 address,
+                                  std::optional<WritableRegion>& cached_region,
+                                  std::string& error) {
+        constexpr u64 WriteSize = sizeof(u64);
+        if ((address & (WriteSize - 1)) != 0 ||
+            address > std::numeric_limits<u64>::max() - WriteSize) {
+            error = fmt::format("unaligned or overflowing relocation destination {:#x}", address);
+            return false;
+        }
+        if (cached_region && cached_region->Contains(address, WriteSize)) {
+            return true;
+        }
+
+        Kernel::KMemoryInfo memory_info{};
+        Kernel::Svc::PageInfo page_info{};
+        const auto query =
+            process.GetPageTable().QueryInfo(std::addressof(memory_info), std::addressof(page_info),
+                                             Kernel::KProcessAddress{address});
+        if (query.IsFailure()) {
+            error = fmt::format("could not query relocation destination {:#x}", address);
+            return false;
+        }
+        const Kernel::Svc::MemoryInfo info = memory_info.GetSvcMemoryInfo();
+        if (info.size == 0 || info.size > std::numeric_limits<u64>::max() - info.base_address) {
+            error =
+                fmt::format("relocation destination {:#x} has an invalid memory region", address);
+            return false;
+        }
+        const u64 end = info.base_address + info.size;
+        const bool writable_code_data = (info.state == Kernel::Svc::MemoryState::CodeData ||
+                                         info.state == Kernel::Svc::MemoryState::AliasCodeData) &&
+                                        info.permission == Kernel::Svc::MemoryPermission::ReadWrite;
+        if (!writable_code_data || address < info.base_address || address >= end ||
+            WriteSize > end - address) {
+            error = fmt::format(
+                "relocation destination {:#x} is not wholly inside writable NSO data", address);
+            return false;
+        }
+        cached_region = WritableRegion{info.base_address, end};
+        return true;
+    }
+
+    bool PreflightRelocationWrites(Kernel::KProcess& process,
+                                   const suyu::recomp::NsoRelocationPlan& plan,
+                                   const suyu::recomp::NsoDynamicInfo& dynamic,
+                                   std::string& error) {
+        std::optional<WritableRegion> cached_region;
+        for (const auto& write : plan.writes) {
+            if (!PreflightWritableAddress(process, write.address, cached_region, error)) {
+                return false;
+            }
+        }
+        const auto preflight_finalizer =
+            [&](const auto& table, const std::optional<u64>& value_address, const char* tag) {
+                if (!table || table->byte_size == 0) {
+                    return true;
                 }
-                if (is_synthetic && synthetic) {
-                    mem.Write64(d.mod_base + r_offset, synthetic + addend);
-                    ++applied;
-                } else if (sym.defined || sym.value != 0) {
-                    mem.Write64(d.mod_base + r_offset, d.mod_base + sym.value + addend);
-                    ++applied;
-                } else if (auto it = exports.find(sym.name); it != exports.end()) {
-                    mem.Write64(d.mod_base + r_offset, it->second + addend);
-                    ++applied;
-                } else if (r_type == R_AARCH64_ABS64 && r_sym == 0) {
-                    // STN_UNDEF ABS64: S is 0 by definition, so the result is
-                    // the addend alone - a plain absolute constant, not a
-                    // failed import. Never trap these.
-                    mem.Write64(d.mod_base + r_offset, addend);
-                    ++applied;
-                } else {
-                    ++unresolved;
-                    if (unresolved <= 30) {
-                        LOG_ERROR(Core_ARM, "recomp: unresolved GOT/PLT symbol '{}' for module base={:#x}",
-                                  sym.name.empty() ? "<no name>" : sym.name, d.mod_base);
-                    }
-                    // An undefined *weak* symbol resolves to 0 by ABI, and that
-                    // is what rtld leaves under dynarmic. Patching it to a
-                    // callable stub instead breaks the `if (&weak) weak(...)`
-                    // idiom: the null check passes and the guest calls a
-                    // function that only returns 0. Smash guards
-                    // nu::VirtualAllocHook/VirtualFreeHook that way at 5489
-                    // sites on its allocator path, so every allocation took the
-                    // hook branch and got nothing back.
-                    // Strong symbols keep the trap sentinel.
-                    const u64 stub =
-                        sym.weak ? 0 : (d.trap_va ? d.trap_va : kUnresolvedImportTrap);
-                    mem.Write64(d.mod_base + r_offset, stub);
-                    // The trap counter cannot report this case - it is only
-                    // written when a thread actually reaches kUnresolvedImportTrap,
-                    // and FindReturnStub always succeeds, so the guest calls a
-                    // real `mov x0,#0; ret` and nothing is ever counted. Record
-                    // the slot address instead, so a later poll can say whether
-                    // anything (nn::ro binding an NRO, say) ever wrote over it.
-                    if (!kTrackSlotPrefix.empty() &&
-                        sym.name.rfind(kTrackSlotPrefix, 0) == 0) {
-                        diagnostics.TrackSlot(d.mod_base + r_offset, stub, sym.name);
-                    }
+                u64 address = 0;
+                if (!value_address || !AddAddress(plan.module_base, *value_address, address)) {
+                    error = std::string{tag} + " has no valid mapped value field";
+                    return false;
                 }
-            }
-        }
+                return PreflightWritableAddress(process, address, cached_region, error);
+            };
+        return preflight_finalizer(dynamic.rela, dynamic.rela_size_value_address, "DT_RELASZ") &&
+               preflight_finalizer(dynamic.plt_rela, dynamic.plt_rela_size_value_address,
+                                   "DT_PLTRELSZ");
     }
 
-    // Pre-apply relocations for every loaded module. Under dynarmic, rtld
-    // runs its own self-relocation loop correctly; under ArmRecomp the
-    // recompiled loop exits early, leaving most relocations un-applied and
-    // corrupting both data reads (R_AARCH64_RELATIVE, e.g. vtables, GOT
-    // pointers to local data) and indirect calls through the GOT/PLT
-    // (R_AARCH64_GLOB_DAT / R_AARCH64_JUMP_SLOT - unresolved, these are the
-    // null/garbage function pointers that were previously observed crashing
-    // rtld's module bootstrap). All module bases are already known by the
-    // time this runs (the loader maps every NSO up front), so cross-module
-    // symbol resolution just needs every module's exports indexed first.
-    void ApplyAllRelocations(const std::map<u64, std::string>& all_modules) {
-        auto& mem = system.ApplicationMemory();
-        std::vector<DynInfo> dyns;
-        std::unordered_map<std::string, u64> exports;
-        for (const auto& [module_base, name] : all_modules) {
-            DynInfo d;
-            if (ParseDynamic(module_base, d)) {
-                d.trap_va = FindReturnStub(module_base);
-                d.name = name;
-                IndexExports(d, exports);
-                dyns.push_back(d);
-            }
+    void InitializeProcess(Kernel::KProcess* process) {
+        if (process == nullptr) {
+            FailInitialization(Initialization::FallbackOnly, "guest process is unavailable");
+            return;
         }
-        for (const auto& d : dyns) {
-            u32 applied = 0, unresolved = 0;
-            const bool is_rtld = d.name.find("rtld") != std::string::npos;
-            if (kRelaPolicy == "rtld-only" && !is_rtld) {
-                // Left for rtld. Touching neither the entries nor the sizes is
-                // the whole point: rtld has to see this module exactly as it
-                // would under dynarmic, including whatever it records about
-                // which imports are still deferred, or nn::ro cannot bind them
-                // when an NRO turns up later.
-                LOG_INFO(Core_ARM, "recomp: leaving {} base={:#x} to rtld", d.name, d.mod_base);
-                continue;
+
+        Loader::AppLoader::Modules modules;
+        const Loader::ResultStatus module_status = system.GetAppLoader().ReadNSOModules(modules);
+        if (module_status != Loader::ResultStatus::Success) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "loader did not expose NSO modules: " +
+                                   Loader::GetResultStatusString(module_status));
+            return;
+        }
+        process_state->modules = modules;
+        if (modules.empty()) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "loader reported no NSO modules for the guest process");
+            return;
+        }
+
+        const auto binder = g_recomp_binder.load(std::memory_order_acquire);
+        if (binder == nullptr) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "recompiled image has no identity-and-base binding callback");
+            return;
+        }
+
+        // A normal multi-NSO application starts in rtld. Its guest code owns
+        // cross-module symbol lookup and relocation, so the host must bind every
+        // generated image before the first instruction and then leave the
+        // relocation tables intact. The single-NSO path below remains host-
+        // relocated because there is no guest dynamic linker to do that work.
+        if (modules.size() > 1) {
+            if (modules.begin()->second.name != "rtld") {
+                FailInitialization(
+                    Initialization::FallbackOnly,
+                    "a multi-NSO recompiled process must begin with an rtld module");
+                return;
             }
-            if (d.rela_va && d.rela_sz) {
-                ApplyRelocTable(d, d.rela_va, d.rela_sz, d.rela_ent, exports, applied, unresolved);
+
+            struct PendingBinding {
+                u64 base{};
+                const Loader::AppLoader::NsoModuleInfo* module{};
+                NsoModuleImageLayout layout{};
+                std::array<u8, RecompSha256Size> text_sha256{};
+            };
+            std::vector<PendingBinding> pending;
+            pending.reserve(modules.size());
+
+            auto& memory = process->GetMemory();
+            for (const auto& [module_base, module] : modules) {
+                const auto image_layout =
+                    GetNsoModuleImageLayout(process, Kernel::KProcessAddress{module_base});
+                if (!image_layout) {
+                    FailInitialization(
+                        Initialization::FallbackOnly,
+                        fmt::format("loaded NSO '{}' memory layout failed structural validation",
+                                    module.name));
+                    return;
+                }
+
+                PendingBinding binding{
+                    .base = module_base,
+                    .module = &module,
+                    .layout = *image_layout,
+                };
+                if (!HashMappedText(memory, module_base, image_layout->text_size,
+                                    binding.text_sha256)) {
+                    FailInitialization(
+                        Initialization::FallbackOnly,
+                        fmt::format("could not hash the live mapped text for NSO '{}'",
+                                    module.name));
+                    return;
+                }
+                pending.push_back(binding);
             }
-            if (d.jmprel_va && d.jmprel_sz) {
-                ApplyRelocTable(d, d.jmprel_va, d.jmprel_sz, d.jmprel_ent, exports, applied,
-                                 unresolved);
+
+            for (std::size_t index = 0; index < pending.size(); ++index) {
+                const PendingBinding& binding = pending[index];
+                const auto& module = *binding.module;
+                if (!binder(index, pending.size(), module.name.c_str(), binding.base,
+                            module.build_id.data(), module.build_id.size(),
+                            binding.text_sha256.data(), binding.text_sha256.size(),
+                            binding.layout.text_size)) {
+                    FailInitialization(
+                        Initialization::FallbackOnly,
+                        fmt::format("no unique recompiled image matched NSO '{}' identity and "
+                                    "live text",
+                                    module.name));
+                    return;
+                }
             }
-            // Zero DT_RELASZ/DT_PLTRELSZ so rtld's own self-relocator sees
-            // nothing left to do and skips both tables - it runs its own
-            // GLOB_DAT/JUMP_SLOT resolution loop with a load-bias consistency
-            // check that assumes it's relocating fresh, unresolved entries;
-            // finding them already resolved by us trips that check and it
-            // calls svcBreak, which is what was hanging every recompiled
-            // game at boot despite relocations succeeding.
-            //
-            // That hang is rtld double-relocating *itself*: its hand-written
-            // bootstrap loop runs before its C++ machinery and is not
-            // idempotent. Every other module is relocated by the C++ pass,
-            // which recomputes each slot from the rela entry rather than
-            // accumulating into it, so re-running it over our results is a
-            // no-op. Zeroing those modules too is what leaves nn::ro unable to
-            // bind main's deferred imports when an NRO shows up later.
-            if (kRelaPolicy == "zero-all" || kRelaPolicy == "restore-on-main" ||
-                ((kRelaPolicy == "zero-rtld" || kRelaPolicy == "rtld-only") && is_rtld)) {
-                if (d.rela_sz_va) mem.Write64(d.rela_sz_va, 0);
-                if (d.jmprel_sz_va) mem.Write64(d.jmprel_sz_va, 0);
-            }
+
+            process_state->static_image_published.store(true, std::memory_order_release);
+            process_state->initialization = Initialization::Ready;
             LOG_INFO(Core_ARM,
-                     "recomp: pre-applied {} relocations ({} unresolved external symbols) for "
-                     "module base={:#x}",
-                     applied, unresolved, d.mod_base);
+                     "recomp: accepted {}-NSO hybrid batch; guest rtld will apply cross-module "
+                     "relocations",
+                     pending.size());
+            return;
         }
-        // Only the first Impl through here observes the real sizes; see
-        // g_rela_restore.
-        {
-            std::scoped_lock lk{g_rela_restore_lock};
-            if (g_rela_restore.empty()) {
-                for (const auto& d : dyns) {
-                    if (d.rela_sz_va && d.rela_sz) {
-                        g_rela_restore.emplace_back(d.rela_sz_va, d.rela_sz);
-                    }
-                    if (d.jmprel_sz_va && d.jmprel_sz) {
-                        g_rela_restore.emplace_back(d.jmprel_sz_va, d.jmprel_sz);
-                    }
-                    LOG_INFO(Core_ARM, "recomp: saved rela sizes for {} base={:#x} relasz={} pltrelsz={}",
-                             d.name, d.mod_base, d.rela_sz, d.jmprel_sz);
-                }
-            }
+
+        const auto& [module_base, module_info] = *modules.begin();
+        const auto image_layout =
+            GetNsoModuleImageLayout(process, Kernel::KProcessAddress{module_base});
+        if (!image_layout) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "loaded NSO memory layout failed structural validation");
+            return;
         }
+
+        LiveModuleMemory live_memory{
+            .memory = &process->GetMemory(),
+            .base = module_base,
+            .image_size = image_layout->image_size,
+        };
+        const suyu::recomp::NsoModuleView module{
+            .image_size = image_layout->image_size,
+            .text_address = 0,
+            .user = &live_memory,
+            .read = ReadModuleMemory,
+        };
+        const auto dynamic = suyu::recomp::ParseNsoDynamic(module);
+        if (!dynamic) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "NSO dynamic metadata was rejected: " + dynamic.error);
+            return;
+        }
+        if (!dynamic.warnings.empty()) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "NSO uses unsupported dynamic metadata: " +
+                                   dynamic.warnings.front());
+            return;
+        }
+
+        const auto symbols = suyu::recomp::ParseNsoDynamicSymbols(module, *dynamic.info);
+        if (!symbols) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "NSO dynamic symbols were rejected: " + symbols.error);
+            return;
+        }
+        const auto relocation_plan = suyu::recomp::PlanNsoRelocations(
+            image_layout->image_size, *dynamic.info, *symbols.info, module_base);
+        if (!relocation_plan) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "NSO relocations were rejected: " + relocation_plan.error);
+            return;
+        }
+
+        std::string preflight_error;
+        if (!PreflightRelocationWrites(*process, *relocation_plan.plan, *dynamic.info,
+                                       preflight_error)) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "NSO relocation preflight failed: " + preflight_error);
+            return;
+        }
+
+        auto& memory = process->GetMemory();
+        std::array<u8, RecompSha256Size> text_sha256{};
+        if (!HashMappedText(memory, module_base, image_layout->text_size, text_sha256)) {
+            FailInitialization(Initialization::FallbackOnly,
+                               "could not hash the live mapped NSO text image");
+            return;
+        }
+        if (!binder(0, 1, module_info.name.c_str(), module_base, module_info.build_id.data(),
+                    module_info.build_id.size(), text_sha256.data(), text_sha256.size(),
+                    image_layout->text_size)) {
+            FailInitialization(
+                Initialization::FallbackOnly,
+                "no unique recompiled image matched the loaded NSO identity and live text");
+            return;
+        }
+
+        const suyu::recomp::NsoRelocationMemory transaction_memory{
+            .user = &memory,
+            .read = ReadTransactionMemory,
+            .write = WriteTransactionMemory,
+        };
+        const auto committed = suyu::recomp::CommitNsoRelocationPlan(
+            *relocation_plan.plan, *dynamic.info, transaction_memory);
+        if (!committed) {
+            const Initialization failure =
+                committed.state == suyu::recomp::NsoRelocationCommitState::RollbackFailed
+                    ? Initialization::Fatal
+                    : Initialization::FallbackOnly;
+            FailInitialization(failure, "NSO relocation transaction failed: " + committed.error);
+            return;
+        }
+        process_state->relocations_committed = true;
+        process_state->relocation_writes = committed.relocation_writes;
+        process_state->finalization_writes = committed.finalization_writes;
+        process_state->static_image_published.store(true, std::memory_order_release);
+        process_state->initialization = Initialization::Ready;
+        LOG_INFO(Core_ARM,
+                 "recomp: committed {} relocations and {} finalizers for '{}' at {:#x} "
+                 "(image size {:#x})",
+                 committed.relocation_writes, committed.finalization_writes, module_info.name,
+                 module_base, image_layout->image_size);
     }
 
-    // Put DT_RELASZ/DT_PLTRELSZ back for every module. Only meaningful under
-    // the restore-on-main policy; the trigger owns proving rtld is done.
-    void RestoreRelocSizes() {
-        auto& mem = system.ApplicationMemory();
-        std::scoped_lock lk{g_rela_restore_lock};
-        for (const auto& [va, size] : g_rela_restore) {
-            mem.Write64(va, size);
-        }
-        LOG_INFO(Core_ARM, "recomp: restored {} rela size fields", g_rela_restore.size());
+    /// Discover modules, validate and commit relocations, then publish the
+    /// generated image's runtime base as one process-wide initialization step.
+    /// Every CPU core calls this gate before dispatch; call_once also publishes
+    /// the completed memory transaction and result to all of them.
+    Initialization EnsureProcessInitialized(Kernel::KThread* thread) {
+        std::call_once(process_state->initialize_once, [this, thread] {
+            try {
+                Kernel::KProcess* process = owner_process;
+                if (process == nullptr && thread != nullptr) {
+                    process = thread->GetOwnerProcess();
+                }
+                InitializeProcess(process);
+                if (process_state->initialization == Initialization::Uninitialized) {
+                    FailInitialization(Initialization::FallbackOnly,
+                                       "runtime initialization produced no result");
+                }
+            } catch (const std::exception& exception) {
+                FailInitialization(
+                    process_state->relocations_committed ? Initialization::Fatal
+                                                         : Initialization::FallbackOnly,
+                    "runtime initialization threw: " + std::string{exception.what()});
+            } catch (...) {
+                FailInitialization(process_state->relocations_committed
+                                       ? Initialization::Fatal
+                                       : Initialization::FallbackOnly,
+                                   "runtime initialization threw an unknown exception");
+            }
+        });
+        return process_state->initialization;
     }
 
     void SampleDiagnostics(Kernel::KThread* thread) {
@@ -1669,11 +1582,20 @@ struct ArmRecomp::Impl {
 
     RecompDiagnosticSampler diagnostics;
     System& system;
+    // Byte reads of this process's memory for the RecompGaps module parsers.
+    const RecompGaps::GuestRead8 read8{
+        [this](u64 va) -> std::uint8_t { return system.ApplicationMemory().Read8(va); }};
     RecompLookupFn lookup{};
     GuestContextView ctx{};
     RecompHostMem bridge{};
+    u32 fpcr{};
+    u32 fpsr{};
     std::atomic<bool> interrupted{false};
-    Loader::AppLoader::Modules modules{};
+    std::shared_ptr<ArmRecompProcessState> process_state;
+    // Static-session bookkeeping for PrepareRecompProcess. `modules` uses the
+    // base->name map the prepare callback receives rather than the loader's
+    // NsoModuleInfo map, which is what SampleDiagnostics hands to the sampler.
+    RecompModules modules{};
     bool modules_read{false};
     bool rela_applied{false};
     bool explicitly_prepared{false};
@@ -1696,15 +1618,17 @@ struct ArmRecomp::Impl {
     bool uses_wall_clock{};
 #ifndef SUYU_NO_JIT
     std::unique_ptr<ArmDynarmic64> fallback{};
-#endif
+    std::atomic<ArmDynarmic64*> fallback_signal_target{nullptr};
     bool in_fallback{false};
     bool fallback_unavailable{false};
 };
 
 ArmRecomp::ArmRecomp(System& system, bool uses_wall_clock, RecompLookupFn lookup,
-                     Kernel::KProcess* process, ExclusiveMonitor* exclusive_monitor,
+                     std::shared_ptr<ArmRecompProcessState> process_state,
+                     Kernel::KProcess* process, DynarmicExclusiveMonitor* exclusive_monitor,
                      std::size_t core_index)
-    : ArmInterface{uses_wall_clock}, impl{std::make_unique<Impl>(system, lookup)} {
+    : ArmInterface{uses_wall_clock},
+      impl{std::make_unique<Impl>(system, lookup, std::move(process_state))} {
     impl->owner_process = process;
     impl->exclusive_monitor = exclusive_monitor;
     impl->core_index = core_index;
@@ -1777,7 +1701,7 @@ bool PrepareRecompProcess(Kernel::KProcess& process, const RecompModules& module
     return true;
 }
 
-bool ArmRecomp::EnterFallback() {
+bool ArmRecomp::EnterFallback(Kernel::KThread* thread) {
     if (impl->fallback_unavailable) {
         return false;
     }
@@ -1800,11 +1724,14 @@ bool ArmRecomp::EnterFallback() {
             impl->fallback_unavailable = true;
             return false;
         }
-        // The JIT stores through the page table without the GG1 watch.
-        RecompGuardGen::OnJitFallback();
         impl->fallback = std::make_unique<ArmDynarmic64>(
             impl->system, impl->uses_wall_clock, impl->owner_process,
             static_cast<DynarmicExclusiveMonitor&>(*impl->exclusive_monitor), impl->core_index);
+        impl->fallback->SetWatchpointArray(m_watchpoints);
+        impl->fallback_signal_target.store(impl->fallback.get(), std::memory_order_release);
+        if (impl->interrupted.load(std::memory_order_acquire)) {
+            impl->fallback->SignalInterrupt(thread);
+        }
         LOG_WARNING(Core_ARM, "recomp: created JIT fallback for uncovered code");
     }
     impl->in_fallback = true;
@@ -1812,32 +1739,56 @@ bool ArmRecomp::EnterFallback() {
 #endif
 }
 
-HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
-#ifdef SUYU_NO_JIT
-    // Unreachable: EnterFallback never succeeds in this build. Kept so the one
-    // call site needs no guard of its own.
-    (void)thread;
-    return HaltReason::PrefetchAbort;
-#else
+HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread, bool single_step) {
     // The recompiled context is the single source of truth; the JIT is loaded
     // from it on the way in and drained back on the way out, so every accessor
     // on this interface (SVC arguments, thread context save/restore) keeps
     // working unchanged no matter which engine actually ran.
     impl->ctx.pending_svc = kNoPendingSvc;
     impl->ctx.halted = 0;
-    impl->interrupted.store(false, std::memory_order_relaxed);
 
     Kernel::Svc::ThreadContext tctx{};
     this->GetContext(tctx);
     impl->fallback->SetContext(tctx);
     impl->fallback->SetTpidrroEl0(impl->ctx.tpidrro_el0);
 
-    const HaltReason hr = impl->fallback->RunThread(thread);
+    const HaltReason hr =
+        single_step ? impl->fallback->StepThread(thread) : impl->fallback->RunThread(thread);
 
     impl->fallback->GetContext(tctx);
     this->SetContext(tctx);
     if (True(hr & HaltReason::SupervisorCall)) {
         impl->ctx.pending_svc = impl->fallback->GetSvcNumber();
+    }
+    if (True(hr & HaltReason::BreakLoop)) {
+        impl->interrupted.exchange(false, std::memory_order_acq_rel);
+    }
+
+    if (True(hr & HaltReason::CacheInvalidation) &&
+        impl->process_state->static_image_published.load(std::memory_order_acquire)) {
+        // IC IVAU/IC IALLU executed by the guest is raised from inside the
+        // nested Dynarmic backend, so the ordinary kernel invalidation fanout
+        // never reaches this wrapper. Make the AOT decision sticky here and
+        // clear every other core's fallback cache as well. The current
+        // fallback already invalidated its own requested range before halting.
+        const bool first_invalidation =
+            !impl->process_state->force_jit.exchange(true, std::memory_order_acq_rel);
+        if (first_invalidation) {
+            LOG_WARNING(Core_ARM,
+                        "recomp: guest invalidated executable code; switching this process "
+                        "permanently to JIT");
+            // Broadcast only the first invalidation. If two fallback cores
+            // raise cache-invalidation halts together, rebroadcasting both can
+            // make them repeatedly clear and halt one another's JIT caches.
+            if (impl->owner_process != nullptr) {
+                for (std::size_t index = 0; index < Core::Hardware::NUM_CPU_CORES; ++index) {
+                    auto* interface = impl->owner_process->GetArmInterface(index);
+                    if (interface != nullptr && interface != this) {
+                        interface->ClearInstructionCache();
+                    }
+                }
+            }
+        }
     }
 
     if (True(hr & HaltReason::SupervisorCall)) {
@@ -1845,8 +1796,11 @@ HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
     }
 
     // Return to recompiled execution as soon as the PC is covered again, so a
-    // single uncovered function costs only the time spent inside it.
-    if (impl->lookup && impl->lookup(impl->ctx.pc)) {
+    // single uncovered function costs only the time spent inside it. A process
+    // whose image failed validation stays entirely on the JIT.
+    if (!impl->process_state->force_jit.load(std::memory_order_acquire) &&
+        impl->process_state->initialization == ArmRecompProcessState::Initialization::Ready &&
+        impl->lookup && impl->lookup(impl->ctx.pc)) {
         impl->in_fallback = false;
         g_counters.jit_to_static.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1872,122 +1826,65 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
     // Logged once so it is obvious from a log whether the backend was ever
     // entered at all. A run with no errors is otherwise indistinguishable from
     // a run where the guest thread was never scheduled onto it.
-    static std::atomic_bool announced{false};
-    bool first_run = !announced.exchange(true, std::memory_order_relaxed);
-    if (first_run) {
+    std::call_once(impl->process_state->announce_once, [this] {
         LOG_INFO(Core_ARM, "ArmRecomp::RunThread entered, pc={:#x}", impl->ctx.pc);
-    }
+    });
+    static std::atomic_bool first_run_announced{false};
+    bool first_run = !first_run_announced.exchange(true, std::memory_order_relaxed);
     if (!impl->lookup) {
         LOG_ERROR(Core_ARM, "No recompiled code registered; cannot run thread");
         return HaltReason::BreakLoop;
     }
 
-    impl->RefreshPageTable();
-    // FPX1: the guest register is 32 bits; bit 32 is this host's kill switch,
-    // re-applied on every entry because every import of the context drops it.
-    const bool fpx_active = FpxActive();
-    impl->ctx.fpcr = (impl->ctx.fpcr & 0xffffffffULL) | FpxInhibitBits();
-    if (fpx_active) {
-        RepairFpEnv("entry");
+    const auto initialization = impl->EnsureProcessInitialized(thread);
+    if (initialization == ArmRecompProcessState::Initialization::Fatal) {
+        return HaltReason::PrefetchAbort;
     }
-    if (first_run) {
-        LOG_INFO(Core_ARM, "ArmRecomp FPX1 native FP: {}",
-                 !g_fpx_ready.load(std::memory_order_acquire)
-                     ? "not used"
-                     : kFpxDisabled ? "negotiated, disabled by SUYU_RECOMP_FPX=0"
-                                    : "on, host FP mode enforced");
+    if (initialization == ArmRecompProcessState::Initialization::FallbackOnly) {
+        if (!EnterFallback(thread)) {
+            LOG_CRITICAL(Core_ARM,
+                         "recomp: runtime image initialization failed and no JIT fallback is "
+                         "available");
+            return HaltReason::PrefetchAbort;
+        }
+        return RunFallback(thread);
     }
-    if (first_run) {
-        LOG_INFO(Core_ARM,
-                 "ArmRecomp page table ready: entries={} stride={} page_bits={} max={:#x} "
-                 "fastmem={} (limit {:#x}{})",
-                 impl->bridge.page_entries != nullptr, impl->bridge.page_entry_stride,
-                 impl->bridge.page_bits, impl->bridge.address_space_max,
-                 impl->ctx.fm_limit != 0, impl->ctx.fm_limit,
-                 kFastmemDisabled ? ", disabled by SUYU_RECOMP_FASTMEM=0" : "");
+    if (initialization != ArmRecompProcessState::Initialization::Ready) {
+        LOG_CRITICAL(Core_ARM, "recomp: runtime image initialization has no terminal state");
+        return HaltReason::PrefetchAbort;
     }
 
-    // Registering every loaded image's base with the host dispatcher is a
-    // side effect of this call, not something its return value is used for
-    // here - the dispatcher needs it done once before the first lookup, or
-    // every image's base stays 0 and every lookup misses.
-    if (HasRecompPrepareCallback() && !impl->explicitly_prepared) {
-        LOG_ERROR(Core_ARM, "Refusing unprepared static guest execution");
-        return HaltReason::BreakLoop;
-    }
-    // Keep the legacy desktop path isolated. Explicit sessions never enter
-    // this process-global lazy protocol or its heuristic relocation path.
-    if (!impl->explicitly_prepared && !impl->rela_applied) {
-        // Every CPU Impl needs its own complete module map and relocation pass.
-        // Collapsing this to once per KProcess left later Impls incompletely
-        // initialized and changed MK8's execution despite zero lookup misses.
-        // Serialize the shared guest-memory writes to retain the original
-        // per-Impl behavior without the original multicore race.
-        std::scoped_lock lock{g_process_init_lock};
-        if (!impl->rela_applied) {
-            impl->ModuleBaseFor(thread, impl->ctx.pc);
-            impl->ApplyAllRelocations(impl->modules);
-            impl->rela_applied = true;
+    if (impl->process_state->force_jit.load(std::memory_order_acquire)) {
+        if (!EnterFallback(thread)) {
+            LOG_CRITICAL(Core_ARM,
+                         "recomp: executable code was invalidated and no JIT fallback is "
+                         "available");
+            return HaltReason::PrefetchAbort;
         }
-    }
-
-    // ABI 6 GG1: the first run of each process decides which modules may skip
-    // their per-entry check. Module bases are set by now (above, or by the
-    // explicit prepare callback), and no block of this process has run yet.
-    if (RecompGuardGen::Watching()) {
-        if (auto* process = thread->GetOwnerProcess()) {
-            const u64 key = process->GetProcessId() | (u64{1} << 63);
-            if (!RecompGuardGen::IsActive(key)) {
-                impl->ActivateGuardGen(*process, key);
-            }
-        }
-    }
-
-    if (kRelaPolicy == "restore-on-main" && !g_rela_restored.load(std::memory_order_acquire) &&
-        impl->PcInMainModule(impl->ctx.pc)) {
-        // Ordering this relies on: rtld is the process entrypoint, and the NSO
-        // boot sequence has it self-relocate and then relocate every other
-        // module before it branches to main's entry. So the first guest PC
-        // inside main is after rtld is finished with both tables, and long
-        // before nn::ro loads any NRO (Smash's first LoadNro is ~33s in).
-        std::scoped_lock lock{g_process_init_lock};
-        if (!g_rela_restored.exchange(true, std::memory_order_acq_rel)) {
-            LOG_INFO(Core_ARM, "recomp: first execution in main at pc={:#x}; restoring rela sizes",
-                     impl->ctx.pc);
-            impl->RestoreRelocSizes();
-        }
+        return RunFallback(thread);
     }
 
     // A previous miss handed this thread to the JIT; keep running there until
-    // the PC lands back inside recompiled code. The trap sentinel has to be
-    // caught before that hand-off as well as inside the dispatch loop below -
-    // a thread already in the JIT that calls an unresolved import would
-    // otherwise be handed the sentinel address to execute, which is unmapped.
-    if (impl->ctx.pc == kUnresolvedImportTrap) {
-        impl->ctx.x[0] = 0;
-        impl->ctx.pc = impl->ctx.x[30];
-        impl->in_fallback = false;
-    }
+    // the PC lands back inside recompiled code.
     if (impl->in_fallback) {
         return RunFallback(thread);
     }
 
-    impl->interrupted.store(false, std::memory_order_relaxed);
     impl->ctx.halted = 0;
 
     while (!impl->ctx.halted) {
-        // A host callback or SVC path run since the last block could have
-        // changed this thread's FP mode; one control-register read per
-        // dispatch, not per op.
-        if (fpx_active && !RecompFpEnv::Conforms()) {
-            RepairFpEnv("dispatch");
-        }
-        impl->SampleDiagnostics(thread);
-        if (impl->core_index < g_current_pcs.size()) {
-            g_current_pcs[impl->core_index].store(impl->ctx.pc, std::memory_order_relaxed);
-        }
-        if (impl->interrupted.load(std::memory_order_relaxed)) {
+        if (impl->interrupted.exchange(false, std::memory_order_acq_rel)) {
             return HaltReason::BreakLoop;
+        }
+
+        // Another core can invalidate executable memory while this one is
+        // between generated blocks. Stop dispatching immutable AOT code at the
+        // next block boundary rather than waiting for this thread to yield.
+        if (impl->process_state->force_jit.load(std::memory_order_acquire)) {
+            if (!EnterFallback(thread)) {
+                return HaltReason::PrefetchAbort;
+            }
+            return RunFallback(thread);
         }
 
         // An SVC parked us last time round; the kernel has now serviced it and
@@ -1996,49 +1893,15 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
             impl->ctx.pending_svc = kNoPendingSvc;
         }
 
-        // A recompiled image is keyed by each block's offset within its own
-        // module, because that is all the static pass can know: an NSO's
-        // segment header carries the offset inside the module, not the address
-        // the loader will map it to, and that address changes per run anyway.
-        // The host-side dispatcher (suyu's chained lookup) owns picking which
-        // image the PC belongs to and reducing to that image's offset before
-        // calling into it - a second offset-based retry here used to guess
-        // which image based only on pc-base, but two images can both define a
-        // block at the same offset (every module has one at offset 0), so a
-        // guess made without knowing which image owns the address silently
-        // ran the wrong module's code with no error. Ask with the absolute PC
-        // and let the dispatcher own the reduction.
+        // The host-side dispatcher picks the image that owns this absolute PC.
+        // That image then subtracts the runtime base registered during process
+        // initialization before looking up its module-relative block.
         // Rolling trail of the last few PCs. A wild indirect branch reports
         // only the address it landed on, which says nothing about which block
         // computed it; without the predecessors there is no way to tell a bad
         // GOT read from a bad emitted branch.
         impl->trail[impl->trail_pos++ & (Impl::kTrail - 1)] = impl->ctx.pc;
 
-        if (impl->ctx.pc == kUnresolvedImportTrap) {
-            // Landed here via a BLR through a GOT/JUMP_SLOT slot patched by
-            // ApplyRelocTable because no definition was found anywhere - most
-            // such imports exist for code paths this particular boot never
-            // takes, so treat the call as a no-op: return to the caller with
-            // a zeroed result register rather than crash the thread. x30 is
-            // the guest's own return address (BLR sets it before the branch),
-            // exactly as if this were a real function that did nothing.
-            static std::atomic<int> trap_count{0};
-            if (trap_count.fetch_add(1, std::memory_order_relaxed) < 16) {
-                g_counters.unresolved_import_traps.fetch_add(1, std::memory_order_relaxed);
-                LOG_ERROR(Core_ARM, "recomp: called through unresolved import (returning to caller {:#x})",
-                          impl->ctx.x[30]);
-            }
-            impl->ctx.x[0] = 0;
-            impl->ctx.pc = impl->ctx.x[30];
-            continue;
-        }
-
-        static std::atomic<u64> early_dispatches{0};
-        const u64 early_dispatch = early_dispatches.fetch_add(1, std::memory_order_relaxed);
-        if (early_dispatch < 64) {
-            LOG_INFO(Core_ARM, "Early static dispatch #{}: pc={:#x}", early_dispatch,
-                     impl->ctx.pc);
-        }
         RecompBlockFn block = impl->lookup(impl->ctx.pc);
         if (first_run) {
             LOG_INFO(Core_ARM, "First static lookup: pc={:#x}, covered={}", impl->ctx.pc,
@@ -2265,18 +2128,8 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
                 LOG_ERROR(Core_ARM, "recomp mem @x{} ({:#x}) [-0x20..+0x30): {}", r, p, dump);
             }
             {
-                const u64 mbase = impl->modules.empty() ? 0 : impl->modules.begin()->first;
-                // A wide window through .rodata, to diff against the exporter's
-                // extracted copy: if the two disagree, the recompiled code is
-                // computing correct addresses into memory that holds something
-                // other than what was recompiled against.
-                for (u64 w = 0x3c00; w < 0x3d80; w += 0x40) {
-                    std::string dump;
-                    for (u64 i = 0; i < 0x40; i += 4) {
-                        dump += fmt::format("{:08x} ", (u32)Impl::HostLoad(impl.get(), mbase + w + i, 4));
-                    }
-                    LOG_ERROR(Core_ARM, "recomp rodata mod+{:#x}: {}", w, dump);
-                }
+                const auto& modules = impl->process_state->modules;
+                const u64 mbase = modules.empty() ? 0 : modules.begin()->first;
                 for (u64 seg : {0x0ULL, 0x2000ULL, 0x3000ULL}) {
                     std::string dump;
                     for (u64 i = 0; i < 0x40; i += 4) {
@@ -2300,13 +2153,7 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
                 LOG_DEBUG(Core_ARM, "No recompiled block at PC {:#x}; falling back to JIT",
                           impl->ctx.pc);
             }
-            g_counters.fallback_from_miss.fetch_add(1, std::memory_order_relaxed);
-            g_counters.RecordMiss(impl->ctx.pc);
-            RecompGaps::RecordMiss(impl->ctx.pc);
-            if (!EnterFallback()) {
-                g_counters.no_fallback_available.fetch_add(1, std::memory_order_relaxed);
-                // A strict run stops here, and may never reach teardown.
-                RecompGaps::Flush(true, true);
+            if (!EnterFallback(thread)) {
                 LOG_CRITICAL(Core_ARM,
                              "recomp: no JIT fallback available at PC {:#x}; thread cannot "
                              "continue",
@@ -2337,6 +2184,8 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
             LOG_INFO(Core_ARM, "Calling first signed static block at pc={:#x}", impl->ctx.pc);
         }
         block(&impl->ctx);
+        static std::atomic<u64> early_dispatches{0};
+        const u64 early_dispatch = early_dispatches.fetch_add(1, std::memory_order_relaxed);
         if (early_dispatch < 64) {
             LOG_INFO(Core_ARM, "Early static return #{}: pc={:#x}, svc={}, halted={}",
                      early_dispatch, impl->ctx.pc, impl->ctx.pending_svc, impl->ctx.halted);
@@ -2408,11 +2257,9 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
                 LOG_WARNING(Core_ARM, "recomp: unimplemented opcode {:#010x} at {:#x}; checking fallback policy",
                             unsupported_opcode, impl->ctx.pc);
             }
-            if (!EnterFallback()) {
-                g_counters.no_fallback_available.fetch_add(1, std::memory_order_relaxed);
-                RecompGaps::Flush(true, true);
-                LOG_CRITICAL(Core_ARM, "recomp: unimplemented opcode {:#010x} at {:#x} and no JIT fallback",
-                             unsupported_opcode, impl->ctx.pc);
+            if (!EnterFallback(thread)) {
+                LOG_CRITICAL(Core_ARM, "recomp: unimplemented opcode at {:#x} and no JIT fallback",
+                             impl->ctx.pc);
                 return HaltReason::PrefetchAbort;
             }
             return RunFallback(thread);
@@ -2453,35 +2300,36 @@ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
     if (!impl->lookup) {
         return HaltReason::BreakLoop;
     }
-    const RecompBlockFn block = impl->lookup(impl->ctx.pc);
-    if (!block) {
+    const auto initialization = impl->EnsureProcessInitialized(thread);
+    if (initialization == ArmRecompProcessState::Initialization::Fatal) {
         return HaltReason::PrefetchAbort;
     }
-    impl->ctx.halted = 0;
+    if (initialization == ArmRecompProcessState::Initialization::FallbackOnly ||
+        impl->process_state->force_jit.load(std::memory_order_acquire) || impl->in_fallback) {
+        if (!EnterFallback(thread)) {
+            return HaltReason::PrefetchAbort;
+        }
+        return RunFallback(thread, true);
+    }
+    if (initialization != ArmRecompProcessState::Initialization::Ready) {
+        return HaltReason::PrefetchAbort;
+    }
+    const RecompBlockFn block = impl->lookup(impl->ctx.pc);
+    if (!block) {
+        if (!EnterFallback(thread)) {
+            return HaltReason::PrefetchAbort;
+        }
+        return RunFallback(thread, true);
+    }
     impl->ctx.pending_svc = kNoPendingSvc;
-    impl->ctx.chain_budget = 1;
+    impl->ctx.halted = 0;
     block(&impl->ctx);
-    if (impl->ctx.halted == kHaltIcIvau) {
-        if (!g_code_guard_ready.load(std::memory_order_acquire)) {
-            LOG_CRITICAL(Core_ARM, "recomp: IC IVAU requires guard-v2 host and all guarded modules");
-            std::abort();
-        }
-        const u64 address = impl->ctx.pending_svc;
-        impl->ctx.pending_svc = kNoPendingSvc;
-        for (size_t core = 0; core < Hardware::NUM_CPU_CORES; ++core) {
-            if (auto* cpu = thread->GetOwnerProcess()->GetArmInterface(core)) cpu->InvalidateCacheRange(address, 64);
-        }
-        impl->ctx.pc += 4;
+    if (impl->ctx.halted == kHaltUnhandled) {
         impl->ctx.halted = 0;
-        return HaltReason::StepThread;
-    }
-    if (impl->ctx.halted == kHaltBreakpoint) {
-        return HaltReason::InstructionBreakpoint;
-    }
-    if (impl->ctx.halted == kHaltUnhandled &&
-        (static_cast<u32>(Impl::HostLoad(impl.get(), impl->ctx.pc, 4)) & 0xffffffe0U) == 0xd50b7520U) {
-        LOG_CRITICAL(Core_ARM, "recomp: legacy unguarded IC IVAU refused while stepping at {:#x}", impl->ctx.pc);
-        std::abort();
+        if (!EnterFallback(thread)) {
+            return HaltReason::PrefetchAbort;
+        }
+        return RunFallback(thread, true);
     }
     if (impl->ctx.pending_svc != kNoPendingSvc) {
         return HaltReason::SupervisorCall;
@@ -2490,19 +2338,28 @@ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
 }
 
 void ArmRecomp::ClearInstructionCache() {
-#ifndef SUYU_NO_JIT
-    if (impl->fallback) impl->fallback->ClearInstructionCache();
-#endif
-    // ABI 5 blocks verify bytes on every entry; GG1 blocks do once the
-    // generation moves.
-    RecompGuardGen::OnInvalidateAll();
+    if (impl->process_state->static_image_published.load(std::memory_order_acquire) &&
+        !impl->process_state->force_jit.exchange(true, std::memory_order_acq_rel)) {
+        LOG_WARNING(Core_ARM,
+                    "recomp: executable code cache was cleared; switching this process "
+                    "permanently to JIT");
+    }
+    if (auto* fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->ClearInstructionCache();
+    }
 }
 
 void ArmRecomp::InvalidateCacheRange(u64 addr, std::size_t size) {
-#ifndef SUYU_NO_JIT
-    if (impl->fallback) impl->fallback->InvalidateCacheRange(addr, size);
-#endif
-    RecompGuardGen::OnInvalidate(addr, size);
+    if (impl->process_state->static_image_published.load(std::memory_order_acquire) &&
+        !impl->process_state->force_jit.exchange(true, std::memory_order_acq_rel)) {
+        LOG_WARNING(Core_ARM,
+                    "recomp: executable code at {:#x} (size {:#x}) was invalidated; switching "
+                    "this process permanently to JIT",
+                    addr, size);
+    }
+    if (auto* fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->InvalidateCacheRange(addr, size);
+    }
 }
 
 void ArmRecomp::GetContext(Kernel::Svc::ThreadContext& ctx) const {
@@ -2524,8 +2381,8 @@ void ArmRecomp::GetContext(Kernel::Svc::ThreadContext& ctx) const {
         ctx.v[i][0] = impl->ctx.vreg[i][0];
         ctx.v[i][1] = impl->ctx.vreg[i][1];
     }
-    ctx.fpcr = static_cast<u32>(impl->ctx.fpcr);
-    ctx.fpsr = static_cast<u32>(impl->ctx.fpsr);
+    ctx.fpcr = impl->fpcr;
+    ctx.fpsr = impl->fpsr;
     ctx.tpidr = impl->ctx.tpidr_el0;
 }
 
@@ -2545,9 +2402,8 @@ void ArmRecomp::SetContext(const Kernel::Svc::ThreadContext& ctx) {
         impl->ctx.vreg[i][0] = ctx.v[i][0];
         impl->ctx.vreg[i][1] = ctx.v[i][1];
     }
-    // ThreadContext carries the 32-bit guest FPCR; keep the FPX1 kill switch.
-    impl->ctx.fpcr = static_cast<u32>(ctx.fpcr) | FpxInhibitBits();
-    impl->ctx.fpsr = ctx.fpsr;
+    impl->fpcr = ctx.fpcr;
+    impl->fpsr = ctx.fpsr;
     // Only the guest-owned thread pointer travels in ThreadContext. The
     // read-only one is republished separately by PhysicalCore::LoadContext
     // on every switch-in, so writing it from here would overwrite the
@@ -2581,12 +2437,11 @@ u32 ArmRecomp::GetSvcNumber() const {
 }
 
 void ArmRecomp::SignalInterrupt(Kernel::KThread* thread) {
-    impl->interrupted.store(true, std::memory_order_relaxed);
+    impl->interrupted.store(true, std::memory_order_release);
     // While the JIT is running this thread it is the one that has to be woken;
     // the flag above is only read by the recompiled dispatch loop.
-#ifndef SUYU_NO_JIT
-    if (impl->fallback) {
-        impl->fallback->SignalInterrupt(thread);
+    if (auto* fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->SignalInterrupt(thread);
     }
 #else
     (void)thread;
@@ -2594,11 +2449,19 @@ void ArmRecomp::SignalInterrupt(Kernel::KThread* thread) {
 }
 
 const Kernel::DebugWatchpoint* ArmRecomp::HaltedWatchpoint() const {
+    if (const auto* fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        return static_cast<const ArmInterface*>(fallback)->HaltedWatchpoint();
+    }
     return nullptr;
 }
 
 void ArmRecomp::RewindBreakpointInstruction() {
-    // No breakpoint patching in statically recompiled code.
+    if (auto* fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        static_cast<ArmInterface*>(fallback)->RewindBreakpointInstruction();
+        Kernel::Svc::ThreadContext ctx{};
+        fallback->GetContext(ctx);
+        SetContext(ctx);
+    }
 }
 
 } // namespace Core

@@ -561,7 +561,7 @@ void SoftwareKeyboard::InitializeFrontendNormalKeyboard() {
 }
 
 void SoftwareKeyboard::InitializeFrontendInlineKeyboard(
-    Core::Frontend::KeyboardInitializeParameters initialize_parameters) {
+    const Core::Frontend::KeyboardInitializeParameters& initialize_parameters) {
     frontend.InitializeKeyboard(
         true, std::move(initialize_parameters), {},
         [this](SwkbdReplyType reply_type, std::u16string submitted_text, s32 cursor_position) {
@@ -665,8 +665,8 @@ void SoftwareKeyboard::ShowTextCheckDialog(SwkbdTextCheckResult text_check_resul
 }
 
 void SoftwareKeyboard::ShowInlineKeyboard(
-    Core::Frontend::InlineAppearParameters appear_parameters) {
-    frontend.ShowInlineKeyboard(std::move(appear_parameters));
+    const Core::Frontend::InlineAppearParameters& appear_parameters) {
+    frontend.ShowInlineKeyboard(appear_parameters);
 
     ChangeState(SwkbdState::InitializedIsShown);
 }

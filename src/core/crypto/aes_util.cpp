@@ -130,11 +130,6 @@ void AESCipher<Key>::Transcode(const u8* src, std::size_t size, u8* dest, Op op)
 
     if (size == 0)
         return;
-    if (!ctx->keyed) {
-        LOG_ERROR(Crypto, "Decryption skipped: the required key is not installed");
-        std::memset(dest, 0, size);
-        return;
-    }
 
     // reset
     if (EVP_CipherInit_ex(context, nullptr, nullptr, nullptr, nullptr, -1) != 1) {

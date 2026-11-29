@@ -18,9 +18,7 @@
 #include <windows.h>
 #endif
 
-#if defined(__ANDROID__) && !defined(SUYU_ANDROID_LIBRETRO)
-#include <common/fs/fs_android.h>
-#endif
+#include "common/os.h"
 
 namespace Common {
 

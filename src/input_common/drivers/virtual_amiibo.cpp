@@ -200,7 +200,7 @@ VirtualAmiibo::Info VirtualAmiibo::LoadAmiibo(const std::string& filename) {
     return LoadAmiibo(data);
 }
 
-VirtualAmiibo::Info VirtualAmiibo::LoadAmiibo(std::span<u8> data) {
+VirtualAmiibo::Info VirtualAmiibo::LoadAmiibo(const std::span<const u8> data) {
     if (state != State::WaitingForAmiibo) {
         return Info::WrongDeviceState;
     }

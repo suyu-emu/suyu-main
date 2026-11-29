@@ -1,20 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
-// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
 
-#include <android/native_window_jni.h>
-#include "common/android/applets/software_keyboard.h"
+#include "applets/software_keyboard.h"
 #include "core/core.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/perf_stats.h"
 #include "frontend_common/content_manager.h"
-#include "jni/emu_window/emu_window.h"
+#include "emu_window/emu_window.h"
+#include "emu_window/backend_window.h"
 #include "video_core/rasterizer_interface.h"
-
-#pragma once
 
 class EmulationSession final {
 public:
@@ -30,7 +27,7 @@ public:
     const EmuWindow_Android& Window() const;
     EmuWindow_Android& Window();
     ANativeWindow* NativeWindow() const;
-    void SetNativeWindow(ANativeWindow* native_window);
+    void SetBackendWindow(int width, int height);
     void SurfaceChanged();
 
     void InitializeGpuDriver(const std::string& hook_lib_dir, const std::string& custom_driver_dir,
@@ -59,9 +56,10 @@ public:
 
     static void OnEmulationStarted();
 
-    static u64 GetProgramId(JNIEnv* env, jstring jprogramId);
+    static u64 GetProgramId(const std::string& program_id);
 
 private:
+    void SetNativeWindow(ANativeWindow* native_window);
     static void LoadDiskCacheProgress(VideoCore::LoadCallbackStage stage, int progress, int max);
     static void OnEmulationStopped(Core::SystemResultStatus result);
     static void ChangeProgram(std::size_t program_index);
@@ -69,6 +67,7 @@ private:
 private:
     // Window management
     std::unique_ptr<EmuWindow_Android> m_window;
+    std::unique_ptr<BackendWindow> m_backend_window;
     ANativeWindow* m_native_window{};
 
     // Core emulation

@@ -3,6 +3,11 @@
 
 #include "firmware_manager.h"
 #include <filesystem>
+#ifdef __ANDROID__
+#include <fcntl.h>
+#include <unistd.h>
+#include "common/os.h"
+#endif
 #include <common/fs/fs_paths.h>
 
 #include "common/fs/fs.h"
@@ -13,12 +18,6 @@
 #include "core/crypto/key_manager.h"
 #include "frontend_common/content_manager.h"
 
-#ifdef __ANDROID__
-#include <jni.h>
-#include <common/android/id_cache.h>
-#include <common/android/android_common.h>
-#endif
-
 FirmwareManager::KeyInstallResult
 FirmwareManager::InstallKeys(std::string location, std::string extension) {
     LOG_INFO(Frontend, "Installing key files from {}", location);
@@ -26,39 +25,49 @@ FirmwareManager::InstallKeys(std::string location, std::string extension) {
     const auto keys_dir = Common::FS::GetSuyuPath(Common::FS::SuyuPath::KeysDir);
 
 #ifdef __ANDROID__
-    JNIEnv *env = Common::Android::GetEnvForThread();
+    if (Common::FS::Android::IsContentUri(location)) {
+        // SAF document picked in the Kotlin frontend. The backend process has
+        // no JVM, so resolve the document through the frontend over the
+        // bootstrap channel (same mechanism as for game files) and stream it
+        // into the keys directory. The display-name extension check happens in
+        // the Kotlin frontend before this call, mirroring the old JNI flow;
+        // here `extension` doubles as the destination file name.
+        const auto destination = keys_dir / extension;
+        const int source_fd =
+            Common::FS::Android::OpenContentUri(location, Common::FS::Android::OpenMode::Read);
+        if (source_fd < 0) {
+            LOG_ERROR(Frontend, "Failed to open content URI {}", location);
+            return ErrorFailedCopy;
+        }
 
-    jstring jsrc = Common::Android::ToJString(env, location);
+        const int dest_fd =
+            open(destination.c_str(), O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+        if (dest_fd < 0) {
+            LOG_ERROR(Frontend, "Failed to create {}", destination.string());
+            close(source_fd);
+            return ErrorFailedCopy;
+        }
 
-    jclass native = Common::Android::GetNativeLibraryClass();
-    jmethodID getExtension = Common::Android::GetFileExtension();
+        char buffer[64 * 1024];
+        ssize_t count;
+        bool failed = false;
+        while ((count = read(source_fd, buffer, sizeof(buffer))) > 0) {
+            if (write(dest_fd, buffer, static_cast<size_t>(count)) != count) {
+                failed = true;
+                break;
+            }
+        }
+        failed = failed || count < 0;
+        close(dest_fd);
+        close(source_fd);
 
-    jstring jext = static_cast<jstring>(env->CallStaticObjectMethod(
-        native,
-        getExtension,
-        jsrc
-    ));
-
-    std::string ext = Common::Android::GetJString(env, jext);
-
-    if (ext != extension) {
-        return ErrorWrongFilename;
-    }
-
-    jmethodID copyToStorage = Common::Android::GetCopyToStorage();
-    jstring jdest = Common::Android::ToJString(env, keys_dir.string() + "/");
-
-    jboolean copyResult = env->CallStaticBooleanMethod(
-        native,
-        copyToStorage,
-        jsrc,
-        jdest
-    );
-
-    if (!copyResult) {
-        return ErrorFailedCopy;
-    }
-#else
+        if (failed) {
+            LOG_ERROR(Frontend, "Failed to copy content URI {} to {}", location,
+                      destination.string());
+            return ErrorFailedCopy;
+        }
+    } else {
+#endif
     if (!location.ends_with(extension)) {
         return ErrorWrongFilename;
     }
@@ -102,6 +111,8 @@ FirmwareManager::InstallKeys(std::string location, std::string extension) {
                       destination_key_file.string());
             return ErrorFailedCopy;
         }
+    }
+#ifdef __ANDROID__
     }
 #endif
 

@@ -182,9 +182,17 @@ void ArmDynarmic32::MakeJit(Common::PageTable* page_table) {
         config.detect_misaligned_access_via_page_table = 16 | 32 | 64 | 128;
         config.only_detect_misalignment_via_page_table_on_page_boundary = true;
 
+#if defined(__ANDROID__)
+        // libpreload reserves the guest address space as a fixed identity
+        // mapping and the backend refuses to start without it (main.cpp), so
+        // the guest->host offset is structurally zero: host address == guest
+        // address. There is no arena base to add.
+        config.fastmem_pointer = std::optional<uintptr_t>{0};
+#else
         config.fastmem_pointer = page_table->fastmem_arena ?
             std::optional<uintptr_t>{uintptr_t(page_table->fastmem_arena)} :
             std::nullopt;
+#endif
 
         config.fastmem_exclusive_access = config.fastmem_pointer  != std::nullopt;
         config.recompile_on_exclusive_fastmem_failure = true;

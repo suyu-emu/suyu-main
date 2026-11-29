@@ -15,6 +15,18 @@ namespace {
 
 constexpr std::uint32_t KnownFlagsMask = 0xFF;
 
+// Checks whether a u64 count fits in size_t. The comparison only exists on
+// hosts where size_t is narrower than u64; on 64-bit hosts it is discarded
+// at compile time so it cannot trip -Wtautological-type-limit-compare.
+template <typename T>
+constexpr bool ExceedsSizeT(T value) {
+    if constexpr (sizeof(T) > sizeof(std::size_t)) {
+        return value > std::numeric_limits<std::size_t>::max();
+    } else {
+        return false;
+    }
+}
+
 std::uint32_t ReadU32(std::span<const std::uint8_t> bytes, std::size_t offset) {
     return static_cast<std::uint32_t>(bytes[offset]) |
            (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
@@ -386,8 +398,7 @@ NsoDecodeResult DecodeNso(std::span<const std::uint8_t> file, NsoDecompressor lz
         total_decoded_bytes += segment.decoded_size;
         requires_hash_verification |= segment.hash_required;
     }
-    if (total_decoded_bytes > max_decoded_bytes ||
-        total_decoded_bytes > std::numeric_limits<std::size_t>::max()) {
+    if (total_decoded_bytes > max_decoded_bytes || ExceedsSizeT(total_decoded_bytes)) {
         std::ostringstream error;
         error << "decoded segments require " << total_decoded_bytes
               << " bytes, exceeding the configured limit of " << max_decoded_bytes;

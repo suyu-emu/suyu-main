@@ -464,9 +464,16 @@ void KPageTableBase::Finalize() {
     this->FinalizeProcess();
 
     auto BlockCallback = [&](KProcessAddress addr, u64 size) {
+#ifdef __ANDROID__
+        // The whole guest address space is reserved (libpreload fixed identity
+        // mapping), so fastmem mappings are torn down unconditionally; the call
+        // is a no-op internally when fastmem initialization failed.
+        m_system.DeviceMemory().buffer.Unmap(GetInteger(addr), size, false);
+#else
         if (m_impl.fastmem_arena) {
             m_system.DeviceMemory().buffer.Unmap(GetInteger(addr), size, false);
         }
+#endif
 
         // Get physical pages.
         KPageGroup pg(m_system.Kernel(), m_block_info_manager);

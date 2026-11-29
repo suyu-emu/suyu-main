@@ -1,18 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2023 yuzu Emulator Project
-// SPDX-License-Identifier: GPL-3.0-or-later
-
-#include <android/native_window_jni.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <dlfcn.h>
 
-#include "common/android/id_cache.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "input_common/drivers/android.h"
@@ -21,8 +15,8 @@
 #include "input_common/drivers/virtual_amiibo.h"
 #include "input_common/drivers/virtual_gamepad.h"
 #include "input_common/main.h"
-#include "jni/emu_window/emu_window.h"
-#include "jni/native.h"
+#include "emu_window.h"
+#include "../native.h"
 
 void EmuWindow_Android::OnSurfaceChanged(ANativeWindow* surface) {
     if (!surface) {
@@ -50,15 +44,11 @@ void EmuWindow_Android::OnSurfaceChanged(ANativeWindow* surface) {
 }
 
 void EmuWindow_Android::OnTouchPressed(int id, float x, float y) {
-    const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
-    EmulationSession::GetInstance().GetInputSubsystem().GetTouchScreen()->TouchPressed(touch_x,
-                                                                                       touch_y, id);
+    EmulationSession::GetInstance().GetInputSubsystem().GetTouchScreen()->TouchPressed(x, y, id);
 }
 
 void EmuWindow_Android::OnTouchMoved(int id, float x, float y) {
-    const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
-    EmulationSession::GetInstance().GetInputSubsystem().GetTouchScreen()->TouchMoved(touch_x,
-                                                                                     touch_y, id);
+    EmulationSession::GetInstance().GetInputSubsystem().GetTouchScreen()->TouchMoved(x, y, id);
 }
 
 void EmuWindow_Android::OnTouchReleased(int id) {
@@ -71,8 +61,7 @@ void EmuWindow_Android::OnFrameDisplayed() {
     UpdateFrameRateHint();
 
     if (!m_first_frame) {
-        Common::Android::RunJNIOnFiber<void>(
-            [&](JNIEnv* env) { EmulationSession::GetInstance().OnEmulationStarted(); });
+        EmulationSession::GetInstance().OnEmulationStarted();
         m_first_frame = true;
     }
 }

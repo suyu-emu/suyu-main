@@ -13,19 +13,30 @@
 
 namespace AndroidSettings {
 
-    struct GameDir {
-        std::string path;
-        bool deep_scan = false;
-    };
+// These types are shared with the frontend process over the protobuf IPC
+// channel; ipc_converters.cpp translates them to/from suyu::ipc messages.
+enum class DirectoryType {
+    GAME,
+    EXTERNAL_CONTENT,
+};
 
-    struct OverlayControlData {
-        std::string id;
-        bool enabled;
-        std::pair<double, double> landscape_position;
-        std::pair<double, double> portrait_position;
-        std::pair<double, double> foldable_position;
-        float individual_scale;
-    };
+struct GameDir {
+    std::string path;
+    bool deep_scan = false;
+    DirectoryType type = DirectoryType::GAME;
+};
+
+struct OverlayControlData {
+    std::string id;
+    bool enabled = false;
+    double landscape_position_x = 0.0;
+    double landscape_position_y = 0.0;
+    double portrait_position_x = 0.0;
+    double portrait_position_y = 0.0;
+    double foldable_position_x = 0.0;
+    double foldable_position_y = 0.0;
+    float individual_scale = 0.0f;
+};
 
     struct Values {
         Settings::Linkage linkage;
