@@ -6,6 +6,13 @@
 
 // import android.annotation.SuppressLint
 import com.android.build.gradle.api.ApplicationVariant
+import com.android.build.gradle.internal.LoggerWrapper
+import com.android.build.gradle.internal.process.GradleProcessExecutor
+import com.android.build.gradle.internal.profile.ProfileAwareWorkAction
+import com.android.builder.core.BuilderConstants
+import com.android.builder.internal.compiler.DirectoryWalker
+import com.android.ide.common.process.LoggedProcessOutputHandler
+import com.android.ide.common.process.ProcessInfoBuilder
 import kotlin.collections.setOf
 import org.jlleitschuh.gradle.ktlint.reporter.ReporterType
 import com.github.triplet.gradle.androidpublisher.ReleaseStatus
@@ -31,11 +38,34 @@ val autoVersion = (((System.currentTimeMillis() / 1000) - 1451606400) / 10).toIn
 
 val edenDir = project(":suyu").projectDir
 
+// ---------------------------------------------------------------------------
+// Protobuf codegen for the multiprocess IPC layer (suyu_ipc.proto).
+// The protobuf-gradle-plugin is not available on the aliyun gradle-plugin
+// mirror, so protoc is resolved as a Maven artifact and invoked directly.
+// Must precede the android block: the android sourceSets reference the
+// generated output directory below.
+val protobufVersion = "3.21.12"
+
+val protocClassifier = when {
+    System.getProperty("os.name").lowercase().contains("windows") -> "windows-x86_64"
+    System.getProperty("os.name").lowercase().contains("mac") -> "osx-x86_64"
+    else -> "linux-x86_64"
+}
+
+val protocTool = configurations.create("protocTool")
+dependencies {
+    add("protocTool", "com.google.protobuf:protoc:$protobufVersion:$protocClassifier@exe")
+}
+
+val protoSourceDir = file("src/main/proto")
+val protoJavaOut = layout.buildDirectory.dir("generated/source/proto/main/java").get().asFile
+
 @Suppress("UnstableApiUsage")
 android {
     namespace = "org.yuzu.yuzu_emu"
 
     compileSdkVersion = "android-36"
+    // NDK r28 for the full C++20 toolchain (protobuf 21.x builds fine with it).
     ndkVersion = "28.2.13676358"
 
     val isNightly =
@@ -267,6 +297,12 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            java.srcDir(protoJavaOut)
+        }
+    }
+
     productFlavors.all {
         val currentName = manifestPlaceholders["appNameBase"] as? String ?: "suyu"
         val suffix = if (isNightly) " Nightly" else ""
@@ -287,6 +323,30 @@ idea {
     }
 }
 
+val generateProto = tasks.register("generateProto") {
+    description = "Generates Java lite sources from suyu_ipc.proto"
+    inputs.dir(protoSourceDir)
+    outputs.dir(protoJavaOut)
+    doLast {
+        val protocExe = protocTool.singleFile
+        if (!protocExe.canExecute()) {
+            protocExe.setExecutable(true)
+        }
+        val protoFiles = protoSourceDir.listFiles { f: File -> f.extension == "proto" }!!
+        exec {
+            commandLine(
+                protocExe.absolutePath,
+                "--proto_path=${protoSourceDir.absolutePath}",
+                "--java_out=lite:${protoJavaOut.absolutePath}",
+                *protoFiles.map { it.absolutePath }.toTypedArray()
+            )
+        }.assertNormalExitValue()
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(generateProto)
+}
 tasks.register<Delete>("ktlintReset", fun Delete.() {
     delete(File(layout.buildDirectory.toString() + File.separator + "intermediates/ktLint"))
 })
@@ -355,6 +415,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("net.swiftzer.semver:semver:2.0.0")
+    implementation("com.google.protobuf:protobuf-javalite:$protobufVersion")
 }
 
 fun runGitCommand(command: List<String>): String {

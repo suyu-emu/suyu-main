@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2025 suyu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "common/android/id_cache.h"
+#include "frontend_client.h"
 #include "multiplayer.h"
-
-#include "common/android/android_common.h"
+#include "binder.h"
 
 #include "core/core.h"
 #include "network/network.h"
@@ -18,27 +17,18 @@
 #include <thread>
 #include <chrono>
 
-namespace IDCache = Common::Android;
-
 AndroidMultiplayer::AndroidMultiplayer(Core::System &system_,
                                        std::shared_ptr<Core::AnnounceMultiplayerSession> session)
         : system{system_}, announce_multiplayer_session(session) {}
 
 AndroidMultiplayer::~AndroidMultiplayer() = default;
 
-void AndroidMultiplayer::AddNetPlayMessage(jint type, jstring msg) {
-    IDCache::GetEnvForThread()->CallStaticVoidMethod(IDCache::GetNativeLibraryClass(),
-                                                     IDCache::GetAddNetPlayMessage(), type, msg);
-}
-
 void AndroidMultiplayer::AddNetPlayMessage(int type, const std::string &msg) {
-    JNIEnv *env = IDCache::GetEnvForThread();
-    AddNetPlayMessage(type, Common::Android::ToJString(env, msg));
+    FrontendClient::Instance().NetPlayManager_addNetPlayMessage(type, msg);
 }
 
 void AndroidMultiplayer::ClearChat() {
-    IDCache::GetEnvForThread()->CallStaticVoidMethod(IDCache::GetNativeLibraryClass(),
-                                                     IDCache::ClearChat());
+    FrontendClient::Instance().NetPlayManager_clearChat();
 }
 
 bool AndroidMultiplayer::NetworkInit() {

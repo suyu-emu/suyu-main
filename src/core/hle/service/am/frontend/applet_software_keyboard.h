@@ -98,7 +98,7 @@ private:
      * Use the ShowInlineKeyboard() to cause the keyboard to appear.
      */
     void InitializeFrontendInlineKeyboard(
-        Core::Frontend::KeyboardInitializeParameters initialize_parameters);
+        const Core::Frontend::KeyboardInitializeParameters& initialize_parameters);
 
     void InitializeFrontendInlineKeyboardOld();
     void InitializeFrontendInlineKeyboardNew();
@@ -111,7 +111,7 @@ private:
                              std::u16string text_check_message);
 
     /// Signals the frontend to show the inline software keyboard.
-    void ShowInlineKeyboard(Core::Frontend::InlineAppearParameters appear_parameters);
+    void ShowInlineKeyboard(const Core::Frontend::InlineAppearParameters& appear_parameters);
 
     void ShowInlineKeyboardOld();
     void ShowInlineKeyboardNew();

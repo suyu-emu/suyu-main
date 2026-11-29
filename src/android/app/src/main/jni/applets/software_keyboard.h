@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
-#include <jni.h>
+#include "native_types.h"
 
 #include "core/frontend/applets/software_keyboard.h"
 
@@ -41,12 +41,7 @@ public:
     void SubmitInlineKeyboardInput(int key_code);
 
 private:
-    struct ResultData {
-        static ResultData CreateFromFrontend(jobject object);
-
-        std::string text;
-        Service::AM::Frontend::SwkbdResult result{};
-    };
+    using ResultData = NativeKeyboardData;
 
     void SubmitNormalText(const ResultData& result) const;
 
@@ -59,20 +54,4 @@ private:
     mutable bool m_is_inline_active{};
     std::u16string m_current_text;
 };
-
-// Should be called in JNI_Load
-void InitJNI(JNIEnv* env);
-
-// Should be called in JNI_Unload
-void CleanupJNI(JNIEnv* env);
-
-} // namespace Common::Android::SoftwareKeyboard
-
-// Native function calls
-extern "C" {
-JNIEXPORT jobject JNICALL Java_org_citra_citra_1emu_applets_SoftwareKeyboard_ValidateFilters(
-    JNIEnv* env, jclass clazz, jstring text);
-
-JNIEXPORT jobject JNICALL Java_org_citra_citra_1emu_applets_SoftwareKeyboard_ValidateInput(
-    JNIEnv* env, jclass clazz, jstring text);
 }

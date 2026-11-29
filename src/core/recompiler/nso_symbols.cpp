@@ -12,6 +12,18 @@
 namespace suyu::recomp {
 namespace {
 
+// Checks whether a u64 count fits in size_t. The comparison only exists on
+// hosts where size_t is narrower than u64; on 64-bit hosts it is discarded
+// at compile time so it cannot trip -Wtautological-type-limit-compare.
+template <typename T>
+constexpr bool ExceedsSizeT(T value) {
+    if constexpr (sizeof(T) > sizeof(std::size_t)) {
+        return value > std::numeric_limits<std::size_t>::max();
+    } else {
+        return false;
+    }
+}
+
 bool RangeFits(std::uint64_t offset, std::uint64_t size, std::uint64_t limit) {
     return offset <= limit && size <= limit - offset;
 }
@@ -76,7 +88,7 @@ NsoDynamicSymbolParseResult ParseSymbolBytes(
     }
     const std::uint64_t symbol_count = symbol_bytes.size() / NsoElf64SymbolEntrySize;
     if (symbol_count > max_symbols || symbol_count > std::numeric_limits<std::uint32_t>::max() ||
-        symbol_count > std::numeric_limits<std::size_t>::max()) {
+        ExceedsSizeT(symbol_count)) {
         result.error = "dynamic symbol table exceeds the configured symbol-entry limit";
         return result;
     }
@@ -302,7 +314,7 @@ NsoDynamicSymbolParseResult ParseNsoDynamicSymbols(const NsoModuleView& module,
         return result;
     }
     if (*dynamic.string_table_size > max_string_table_bytes ||
-        *dynamic.string_table_size > std::numeric_limits<std::size_t>::max()) {
+        ExceedsSizeT(*dynamic.string_table_size)) {
         result.error = "dynamic string table exceeds the configured byte limit";
         return result;
     }

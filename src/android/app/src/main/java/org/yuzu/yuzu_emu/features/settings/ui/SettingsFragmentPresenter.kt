@@ -925,7 +925,9 @@ class SettingsFragmentPresenter(
 
                 override fun setBoolean(value: Boolean) {
                     val settings = NativeConfig.getInputSettings(true)
-                    settings[playerIndex].vibrationEnabled = value
+                    settings[playerIndex] = settings[playerIndex].toBuilder()
+                        .setVibrationEnabled(value)
+                        .build()
                     NativeConfig.setInputSettings(settings, true)
                 }
 
@@ -946,7 +948,9 @@ class SettingsFragmentPresenter(
 
                 override fun setBoolean(value: Boolean) {
                     val settings = NativeConfig.getInputSettings(true)
-                    settings[playerIndex].useSystemVibrator = value
+                    settings[playerIndex] = settings[playerIndex].toBuilder()
+                        .setUseSystemVibrator(value)
+                        .build()
                     NativeConfig.setInputSettings(settings, true)
                 }
 
@@ -969,7 +973,9 @@ class SettingsFragmentPresenter(
 
                 override fun setInt(value: Int) {
                     val settings = NativeConfig.getInputSettings(true)
-                    settings[playerIndex].vibrationStrength = value
+                    settings[playerIndex] = settings[playerIndex].toBuilder()
+                        .setVibrationStrength(value)
+                        .build()
                     NativeConfig.setInputSettings(settings, true)
                 }
 

@@ -1,25 +1,20 @@
 // SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
-// SPDX-License-Identifier: GPL-3.0-or-later
-
-// SPDX-FileCopyrightText: 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <common/fs/fs.h>
 #include <common/fs/path_util.h>
 #include <common/settings.h>
 #include <hid_core/hid_types.h>
-#include <jni.h>
 
 #include "android_config.h"
-#include "common/android/android_common.h"
-#include "common/android/id_cache.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
-#include "input_common/drivers/android.h"
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/drivers/virtual_amiibo.h"
 #include "input_common/drivers/virtual_gamepad.h"
+#include "input_common/drivers/android.h"
 #include "native.h"
+#include "binder.h"
 
 ankerl::unordered_dense::map<std::string, std::unique_ptr<AndroidConfig>> map_profiles;
 
@@ -65,7 +60,7 @@ bool SaveProfile(const std::string& profile_name, std::size_t player_index) {
     return true;
 }
 
-bool LoadProfile(std::string& profile_name, std::size_t player_index) {
+bool LoadProfile(const std::string& profile_name, std::size_t player_index) {
     if (!ProfileExistsInMap(profile_name)) {
         return false;
     }
@@ -186,126 +181,112 @@ void ConnectController(size_t player_index, bool connected) {
     }
 }
 
-extern "C" {
-
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_isHandheldOnly(JNIEnv* env,
-                                                                           jobject j_obj) {
-    return IsHandheldOnly();
+void Binder::NativeInput_isHandheldOnly(bool* ret) {
+    *ret = IsHandheldOnly();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onGamePadButtonEvent(
-    JNIEnv* env, jobject j_obj, jstring j_guid, jint j_port, jint j_button_id, jint j_action) {
-    EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetButtonState(
-        Common::Android::GetJString(env, j_guid), j_port, j_button_id, j_action != 0);
+void Binder::NativeInput_onGamePadButtonEvent(const std::string& guid, int32_t port, int32_t buttonId, int32_t action) {
+    if (EmulationSession::GetInstance().IsRunning()) {
+        EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetButtonState(guid, port, buttonId, action);
+    }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onGamePadAxisEvent(
-    JNIEnv* env, jobject j_obj, jstring j_guid, jint j_port, jint j_stick_id, jfloat j_value) {
-    EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetAxisPosition(
-        Common::Android::GetJString(env, j_guid), j_port, j_stick_id, j_value);
+void Binder::NativeInput_onGamePadAxisEvent(const std::string& guid, int32_t port, int32_t axis, float value) {
+    if (EmulationSession::GetInstance().IsRunning()) {
+        EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetAxisPosition(guid, port, axis, value);
+    }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onGamePadMotionEvent(
-    JNIEnv* env, jobject j_obj, jstring j_guid, jint j_port, jlong j_delta_timestamp,
-    jfloat j_x_gyro, jfloat j_y_gyro, jfloat j_z_gyro, jfloat j_x_accel, jfloat j_y_accel,
-    jfloat j_z_accel) {
-    EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetMotionState(
-        Common::Android::GetJString(env, j_guid), j_port, j_delta_timestamp, j_x_gyro, j_y_gyro,
-        j_z_gyro, j_x_accel, j_y_accel, j_z_accel);
+void Binder::NativeInput_onGamePadMotionEvent(const std::string& guid, int32_t port, int64_t deltaTimestamp, float xGyro, float yGyro, float zGyro, float xAccel, float yAccel, float zAccel) {
+    if (EmulationSession::GetInstance().IsRunning()) {
+        EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->SetMotionState(
+                guid, port, deltaTimestamp, xGyro, yGyro,
+                zGyro, xAccel, yAccel, zAccel);
+    }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onReadNfcTag(JNIEnv* env, jobject j_obj,
-                                                                     jbyteArray j_data) {
-    jboolean isCopy{false};
-    std::span<u8> data(reinterpret_cast<u8*>(env->GetByteArrayElements(j_data, &isCopy)),
-                       static_cast<size_t>(env->GetArrayLength(j_data)));
+void Binder::NativeInput_onReadNfcTag(const std::vector<uint8_t>& in_data) {
+    const std::span<const u8> data { in_data };
 
     if (EmulationSession::GetInstance().IsRunning()) {
         EmulationSession::GetInstance().GetInputSubsystem().GetVirtualAmiibo()->LoadAmiibo(data);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onRemoveNfcTag(JNIEnv* env, jobject j_obj) {
+void Binder::NativeInput_onRemoveNfcTag() {
     if (EmulationSession::GetInstance().IsRunning()) {
         EmulationSession::GetInstance().GetInputSubsystem().GetVirtualAmiibo()->CloseAmiibo();
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onTouchPressed(JNIEnv* env, jobject j_obj,
-                                                                       jint j_id, jfloat j_x_axis,
-                                                                       jfloat j_y_axis) {
+void Binder::NativeInput_onTouchPressed(int32_t fingerId, float xAxis, float yAxis) {
     if (EmulationSession::GetInstance().IsRunning()) {
-        EmulationSession::GetInstance().Window().OnTouchPressed(j_id, j_x_axis, j_y_axis);
+        EmulationSession::GetInstance().Window().OnTouchPressed(fingerId, xAxis, yAxis);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onTouchMoved(JNIEnv* env, jobject j_obj,
-                                                                     jint j_id, jfloat j_x_axis,
-                                                                     jfloat j_y_axis) {
+void Binder::NativeInput_onTouchMoved(int32_t fingerId, float xAxis, float yAxis) {
     if (EmulationSession::GetInstance().IsRunning()) {
-        EmulationSession::GetInstance().Window().OnTouchMoved(j_id, j_x_axis, j_y_axis);
+        EmulationSession::GetInstance().Window().OnTouchMoved(fingerId, xAxis, yAxis);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onTouchReleased(JNIEnv* env, jobject j_obj,
-                                                                        jint j_id) {
+void Binder::NativeInput_onTouchReleased(int32_t fingerId) {
     if (EmulationSession::GetInstance().IsRunning()) {
-        EmulationSession::GetInstance().Window().OnTouchReleased(j_id);
+        EmulationSession::GetInstance().Window().OnTouchReleased(fingerId);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onOverlayButtonEventImpl(
-    JNIEnv* env, jobject j_obj, jint j_port, jint j_button_id, jint j_action) {
+void Binder::NativeInput_onOverlayButtonEventImpl(int32_t port, int32_t buttonId, int32_t action) {
     if (EmulationSession::GetInstance().IsRunning()) {
         EmulationSession::GetInstance().GetInputSubsystem().GetVirtualGamepad()->SetButtonState(
-            j_port, j_button_id, j_action == 1);
+            port, buttonId, action == 1);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onOverlayJoystickEventImpl(
-    JNIEnv* env, jobject j_obj, jint j_port, jint j_stick_id, jfloat j_x_axis, jfloat j_y_axis) {
+void Binder::NativeInput_onOverlayJoystickEventImpl(int32_t port, int32_t stickId, float xAxis, float yAxis) {
     if (EmulationSession::GetInstance().IsRunning()) {
         EmulationSession::GetInstance().GetInputSubsystem().GetVirtualGamepad()->SetStickPosition(
-            j_port, j_stick_id, j_x_axis, j_y_axis);
+            port, stickId, xAxis, yAxis);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_onDeviceMotionEvent(
-    JNIEnv* env, jobject j_obj, jint j_port, jlong j_delta_timestamp, jfloat j_x_gyro,
-    jfloat j_y_gyro, jfloat j_z_gyro, jfloat j_x_accel, jfloat j_y_accel, jfloat j_z_accel) {
+void Binder::NativeInput_onDeviceMotionEvent(int32_t port, int64_t deltaTimestamp, float xGyro, float yGyro, float zGyro, float xAccel, float yAccel, float zAccel) {
     if (EmulationSession::GetInstance().IsRunning()) {
         EmulationSession::GetInstance().GetInputSubsystem().GetVirtualGamepad()->SetMotionState(
-            j_port, j_delta_timestamp, j_x_gyro, j_y_gyro, j_z_gyro, j_x_accel, j_y_accel,
-            j_z_accel);
+            port, deltaTimestamp, xGyro, yGyro, zGyro, xAccel, yAccel,
+            zAccel);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_reloadInputDevices(JNIEnv* env,
-                                                                           jobject j_obj) {
+void Binder::NativeInput_reloadInputDevices() {
     EmulationSession::GetInstance().System().HIDCore().ReloadInputDevices();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_registerController(JNIEnv* env,
-                                                                           jobject j_obj,
-                                                                           jobject j_device) {
-    EmulationSession::GetInstance().GetInputSubsystem().GetAndroid()->RegisterController(j_device);
-}
-
-jobjectArray Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getInputDevices(JNIEnv* env,
-                                                                                jobject j_obj) {
+void Binder::NativeInput_getInputDevices(std::vector<std::string>* ret) {
     auto devices = EmulationSession::GetInstance().GetInputSubsystem().GetInputDevices();
-    jobjectArray jdevices = env->NewObjectArray(devices.size(), Common::Android::GetStringClass(),
-                                                Common::Android::ToJString(env, ""));
+    *ret = std::vector<std::string>(devices.size());
     for (size_t i = 0; i < devices.size(); ++i) {
-        env->SetObjectArrayElement(jdevices, i,
-                                   Common::Android::ToJString(env, devices[i].Serialize()));
+        (*ret)[i] = devices[i].Serialize();
     }
-    return jdevices;
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadInputProfiles(JNIEnv* env,
-                                                                          jobject j_obj) {
-    map_profiles.clear();
+void Binder::NativeInput_loadInputProfiles() {
+        map_profiles.clear();
     const auto input_profile_loc =
         Common::FS::GetSuyuPath(Common::FS::SuyuPath::ConfigDir) / "input";
 
@@ -327,13 +308,11 @@ void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadInputProfiles(JNIEnv
             },
             Common::FS::DirEntryFilter::File);
     }
+    return;
 }
 
-jobjectArray Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getInputProfileNames(
-    JNIEnv* env, jobject j_obj) {
-    std::vector<std::string> profile_names;
-    profile_names.reserve(map_profiles.size());
-
+void Binder::NativeInput_getInputProfileNames(std::vector<std::string>* ret) {
+    (*ret) = std::vector<std::string>();
     auto it = map_profiles.cbegin();
     while (it != map_profiles.cend()) {
         const auto& [profile_name, config] = *it;
@@ -342,92 +321,71 @@ jobjectArray Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getInputProfileN
             continue;
         }
 
-        profile_names.push_back(profile_name);
+        (*ret).push_back(profile_name);
         ++it;
     }
 
-    std::stable_sort(profile_names.begin(), profile_names.end());
-
-    jobjectArray j_profile_names =
-        env->NewObjectArray(profile_names.size(), Common::Android::GetStringClass(),
-                            Common::Android::ToJString(env, ""));
-    for (size_t i = 0; i < profile_names.size(); ++i) {
-        env->SetObjectArrayElement(j_profile_names, i,
-                                   Common::Android::ToJString(env, profile_names[i]));
-    }
-
-    return j_profile_names;
+    std::stable_sort((*ret).begin(), (*ret).end());
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_isProfileNameValid(JNIEnv* env,
-                                                                               jobject j_obj,
-                                                                               jstring j_name) {
-    return Common::Android::GetJString(env, j_name).find_first_of("<>:;\"/\\|,.!?*") ==
+void Binder::NativeInput_isProfileNameValid(const std::string& name, bool* ret) {
+    *ret = name.find_first_of("<>:;\"/\\|,.!?*") ==
            std::string::npos;
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_createProfile(JNIEnv* env,
-                                                                          jobject j_obj,
-                                                                          jstring j_name,
-                                                                          jint j_player_index) {
-    auto profile_name = Common::Android::GetJString(env, j_name);
-    if (ProfileExistsInMap(profile_name)) {
-        return false;
+void Binder::NativeInput_createProfile(const std::string& name, int32_t playerIndex, bool* ret) {
+    if (ProfileExistsInMap(name)) {
+        *ret = false;
+        return;
     }
 
     map_profiles.insert_or_assign(
-        profile_name,
-        std::make_unique<AndroidConfig>(profile_name, Config::ConfigType::InputProfile));
+        name,
+        std::make_unique<AndroidConfig>(name, Config::ConfigType::InputProfile));
 
-    return SaveProfile(profile_name, j_player_index);
+    *ret = SaveProfile(name, playerIndex);
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_deleteProfile(JNIEnv* env,
-                                                                          jobject j_obj,
-                                                                          jstring j_name,
-                                                                          jint j_player_index) {
-    auto profile_name = Common::Android::GetJString(env, j_name);
-    if (!ProfileExistsInMap(profile_name)) {
-        return false;
+void Binder::NativeInput_deleteProfile(const std::string& name, int32_t playerIndex, bool* ret) {
+    if (!ProfileExistsInMap(name)) {
+        *ret = false;
+        return;
     }
 
-    if (!ProfileExistsInFilesystem(profile_name) ||
-        Common::FS::RemoveFile(map_profiles[profile_name]->GetConfigFilePath())) {
-        map_profiles.erase(profile_name);
+    if (!ProfileExistsInFilesystem(name) ||
+        Common::FS::RemoveFile(map_profiles[name]->GetConfigFilePath())) {
+        map_profiles.erase(name);
     }
 
-    Settings::values.players.GetValue()[j_player_index].profile_name = "";
-    return !ProfileExistsInMap(profile_name) && !ProfileExistsInFilesystem(profile_name);
+    Settings::values.players.GetValue()[playerIndex].profile_name = "";
+    *ret = !ProfileExistsInMap(name) && !ProfileExistsInFilesystem(name);
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadProfile(JNIEnv* env, jobject j_obj,
-                                                                        jstring j_name,
-                                                                        jint j_player_index) {
-    auto profile_name = Common::Android::GetJString(env, j_name);
-    return LoadProfile(profile_name, j_player_index);
+void Binder::NativeInput_loadProfile(const std::string& name, int32_t playerIndex, bool* ret) {
+    *ret = LoadProfile(name, playerIndex);
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_saveProfile(JNIEnv* env, jobject j_obj,
-                                                                        jstring j_name,
-                                                                        jint j_player_index) {
-    auto profile_name = Common::Android::GetJString(env, j_name);
-    return SaveProfile(profile_name, j_player_index);
+void Binder::NativeInput_saveProfile(const std::string& name, int32_t playerIndex, bool* ret) {
+    *ret = SaveProfile(name, playerIndex);
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadPerGameConfiguration(
-    JNIEnv* env, jobject j_obj, jint j_player_index, jint j_selected_index,
-    jstring j_selected_profile_name) {
+void Binder::NativeInput_loadPerGameConfiguration(int32_t playerIndex, int32_t selectedIndex, const std::string& profile_name) {
     static constexpr size_t HANDHELD_INDEX = 8;
 
     auto& hid_core = EmulationSession::GetInstance().System().HIDCore();
     Settings::values.players.SetGlobal(false);
 
-    auto profile_name = Common::Android::GetJString(env, j_selected_profile_name);
-    auto* emulated_controller = hid_core.GetEmulatedControllerByIndex(j_player_index);
+    auto* emulated_controller = hid_core.GetEmulatedControllerByIndex(playerIndex);
 
-    if (j_selected_index == 0) {
-        Settings::values.players.GetValue()[j_player_index].profile_name = "";
-        if (j_player_index == 0) {
+    if (selectedIndex == 0) {
+        Settings::values.players.GetValue()[playerIndex].profile_name = "";
+        if (playerIndex == 0) {
             Settings::values.players.GetValue()[HANDHELD_INDEX] = {};
         }
         Settings::values.players.SetGlobal(true);
@@ -437,18 +395,18 @@ void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadPerGameConfiguration
     if (profile_name.empty()) {
         return;
     }
-    auto& player = Settings::values.players.GetValue()[j_player_index];
-    auto& global_player = Settings::values.players.GetValue(true)[j_player_index];
+    auto& player = Settings::values.players.GetValue()[playerIndex];
+    auto& global_player = Settings::values.players.GetValue(true)[playerIndex];
     player.profile_name = profile_name;
     global_player.profile_name = profile_name;
     // Read from the profile into the custom player settings
-    LoadProfile(profile_name, j_player_index);
+    LoadProfile(profile_name, playerIndex);
     // Make sure the controller is connected
     player.connected = true;
 
     emulated_controller->ReloadFromSettings();
 
-    if (j_player_index > 0) {
+    if (playerIndex > 0) {
         return;
     }
     // Handle Handheld cases
@@ -460,189 +418,168 @@ void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_loadPerGameConfiguration
         handheld_player = {};
     }
     handheld_controller->ReloadFromSettings();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_beginMapping(JNIEnv* env, jobject j_obj,
-                                                                     jint jtype) {
+void Binder::NativeInput_beginMapping(int32_t type) {
     EmulationSession::GetInstance().GetInputSubsystem().BeginMapping(
-        static_cast<InputCommon::Polling::InputType>(jtype));
+        static_cast<InputCommon::Polling::InputType>(type));
+    return;
 }
 
-jstring Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getNextInput(JNIEnv* env,
-                                                                        jobject j_obj) {
-    return Common::Android::ToJString(
-        env, EmulationSession::GetInstance().GetInputSubsystem().GetNextInput().Serialize());
+void Binder::NativeInput_getNextInput(std::string* ret) {
+    *ret = EmulationSession::GetInstance().GetInputSubsystem().GetNextInput().Serialize();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_stopMapping(JNIEnv* env, jobject j_obj) {
+void Binder::NativeInput_stopMapping() {
     EmulationSession::GetInstance().GetInputSubsystem().StopMapping();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_updateMappingsWithDefaultImpl(
-    JNIEnv* env, jobject j_obj, jint j_player_index, jstring j_device_params,
-    jstring j_display_name) {
+void Binder::NativeInput_updateMappingsWithDefaultImpl(int32_t playerIndex, const std::string& deviceParams, const std::string& displayName) {
     auto& input_subsystem = EmulationSession::GetInstance().GetInputSubsystem();
 
     // Clear all previous mappings
     for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetButtonParam(button_id, {});
         });
     }
     for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetStickParam(analog_id, {});
         });
     }
 
     // Apply new mappings
-    auto device = Common::ParamPackage(Common::Android::GetJString(env, j_device_params));
+    auto device = Common::ParamPackage(deviceParams);
     auto button_mappings = input_subsystem.GetButtonMappingForDevice(device);
     auto analog_mappings = input_subsystem.GetAnalogMappingForDevice(device);
-    auto display_name = Common::Android::GetJString(env, j_display_name);
     for (const auto& button_mapping : button_mappings) {
         const std::size_t index = button_mapping.first;
         auto named_mapping = button_mapping.second;
-        named_mapping.Set("display", display_name);
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        named_mapping.Set("display", displayName);
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetButtonParam(index, named_mapping);
         });
     }
     for (const auto& analog_mapping : analog_mappings) {
         const std::size_t index = analog_mapping.first;
         auto named_mapping = analog_mapping.second;
-        named_mapping.Set("display", display_name);
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        named_mapping.Set("display", displayName);
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetStickParam(index, named_mapping);
         });
     }
+    return;
 }
 
-jstring Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getButtonParamImpl(JNIEnv* env,
-                                                                              jobject j_obj,
-                                                                              jint j_player_index,
-                                                                              jint j_button) {
-    return Common::Android::ToJString(env, EmulationSession::GetInstance()
+void Binder::NativeInput_getButtonParamImpl(int32_t playerIndex, int32_t buttonId, std::string* ret) {
+    *ret = EmulationSession::GetInstance()
                                                .System()
                                                .HIDCore()
-                                               .GetEmulatedControllerByIndex(j_player_index)
-                                               ->GetButtonParam(j_button)
-                                               .Serialize());
+                                               .GetEmulatedControllerByIndex(playerIndex)
+                                               ->GetButtonParam(buttonId)
+                                               .Serialize();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_setButtonParamImpl(
-    JNIEnv* env, jobject j_obj, jint j_player_index, jint j_button_id, jstring j_param) {
-    ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
-        controller->SetButtonParam(j_button_id,
-                                   Common::ParamPackage(Common::Android::GetJString(env, j_param)));
+void Binder::NativeInput_setButtonParamImpl(int32_t playerIndex, int32_t buttonId, const std::string& param) {
+    ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
+        controller->SetButtonParam(buttonId,
+                                   Common::ParamPackage(param));
     });
+    return;
 }
 
-jstring Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getStickParamImpl(JNIEnv* env,
-                                                                             jobject j_obj,
-                                                                             jint j_player_index,
-                                                                             jint j_stick) {
-    return Common::Android::ToJString(env, EmulationSession::GetInstance()
+void Binder::NativeInput_getStickParamImpl(int32_t playerIndex, int32_t stickId, std::string* ret) {
+    *ret = EmulationSession::GetInstance()
                                                .System()
                                                .HIDCore()
-                                               .GetEmulatedControllerByIndex(j_player_index)
-                                               ->GetStickParam(j_stick)
-                                               .Serialize());
+                                               .GetEmulatedControllerByIndex(playerIndex)
+                                               ->GetStickParam(stickId)
+                                               .Serialize();
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_setStickParamImpl(
-    JNIEnv* env, jobject j_obj, jint j_player_index, jint j_stick_id, jstring j_param) {
-    ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
-        controller->SetStickParam(j_stick_id,
-                                  Common::ParamPackage(Common::Android::GetJString(env, j_param)));
+void Binder::NativeInput_setStickParamImpl(int32_t playerIndex, int32_t stickId, const std::string& param) {
+    ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
+        controller->SetStickParam(stickId,
+                                  Common::ParamPackage(param));
     });
+    return;
 }
 
-jint Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getButtonNameImpl(JNIEnv* env,
-                                                                          jobject j_obj,
-                                                                          jstring j_param) {
-    return static_cast<jint>(EmulationSession::GetInstance().GetInputSubsystem().GetButtonName(
-        Common::ParamPackage(Common::Android::GetJString(env, j_param))));
+void Binder::NativeInput_getButtonNameImpl(const std::string& param, int32_t* ret) {
+    *ret = static_cast<int32_t>(EmulationSession::GetInstance().GetInputSubsystem().GetButtonName(
+        Common::ParamPackage(param)));
+    return;
 }
 
-jintArray Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getSupportedStyleTagsImpl(
-    JNIEnv* env, jobject j_obj, jint j_player_index) {
-    auto supported_styles = GetSupportedStyles(j_player_index);
-    jintArray j_supported_indexes = env->NewIntArray(supported_styles.size());
-    env->SetIntArrayRegion(j_supported_indexes, 0, supported_styles.size(),
-                           supported_styles.data());
-    return j_supported_indexes;
+void Binder::NativeInput_getSupportedStyleTagsImpl(int32_t playerIndex, std::vector<int32_t>* ret) {
+    *ret = GetSupportedStyles(playerIndex);
+    return;
 }
 
-jint Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getStyleIndexImpl(JNIEnv* env,
-                                                                          jobject j_obj,
-                                                                          jint j_player_index) {
-    return static_cast<s32>(EmulationSession::GetInstance()
+void Binder::NativeInput_getStyleIndexImpl(int32_t playerIndex, int32_t* ret) {
+    *ret = static_cast<s32>(EmulationSession::GetInstance()
                                 .System()
                                 .HIDCore()
-                                .GetEmulatedControllerByIndex(j_player_index)
+                                .GetEmulatedControllerByIndex(playerIndex)
                                 ->GetNpadStyleIndex(true));
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_setStyleIndexImpl(JNIEnv* env,
-                                                                          jobject j_obj,
-                                                                          jint j_player_index,
-                                                                          jint j_style_index) {
+void Binder::NativeInput_setStyleIndexImpl(int32_t playerIndex, int32_t styleIndex) {
     auto& hid_core = EmulationSession::GetInstance().System().HIDCore();
-    auto type = static_cast<Core::HID::NpadStyleIndex>(j_style_index);
-    ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+    auto type = static_cast<Core::HID::NpadStyleIndex>(styleIndex);
+    ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
         controller->SetNpadStyleIndex(type);
     });
-    if (j_player_index == 0) {
+    if (playerIndex == 0) {
         auto* handheld = hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld);
         auto* player_one = hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
-        ConnectController(j_player_index,
+        ConnectController(playerIndex,
                           player_one->IsConnected(true) || handheld->IsConnected(true));
     }
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_isControllerImpl(JNIEnv* env,
-                                                                             jobject j_obj,
-                                                                             jstring jparams) {
-    return static_cast<jint>(EmulationSession::GetInstance().GetInputSubsystem().IsController(
-        Common::ParamPackage(Common::Android::GetJString(env, jparams))));
+void Binder::NativeInput_isControllerImpl(const std::string& params, bool* ret) {
+    *ret = static_cast<bool>(EmulationSession::GetInstance().GetInputSubsystem().IsController(
+        Common::ParamPackage(params)));
+    return;
 }
 
-jboolean Java_org_yuzu_yuzu_1emu_features_input_NativeInput_getIsConnected(JNIEnv* env,
-                                                                           jobject j_obj,
-                                                                           jint j_player_index) {
+void Binder::NativeInput_getIsConnected(int32_t playerIndex, bool* ret) {
     auto& hid_core = EmulationSession::GetInstance().System().HIDCore();
-    auto* controller = hid_core.GetEmulatedControllerByIndex(static_cast<size_t>(j_player_index));
-    if (j_player_index == 0 &&
+    auto* controller = hid_core.GetEmulatedControllerByIndex(static_cast<size_t>(playerIndex));
+    if (playerIndex == 0 &&
         controller->GetNpadStyleIndex(true) == Core::HID::NpadStyleIndex::Handheld) {
-        return hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld)->IsConnected(true);
+        *ret = hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld)->IsConnected(true);
     }
-    return controller->IsConnected(true);
+    else *ret = controller->IsConnected(true);
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_connectControllersImpl(
-    JNIEnv* env, jobject j_obj, jbooleanArray j_connected) {
-    jboolean isCopy = false;
-    auto j_connected_array_size = env->GetArrayLength(j_connected);
-    jboolean* j_connected_array = env->GetBooleanArrayElements(j_connected, &isCopy);
-    for (int i = 0; i < j_connected_array_size; ++i) {
-        ConnectController(i, j_connected_array[i]);
+void Binder::NativeInput_connectControllersImpl(const std::vector<bool>& connected) {
+    for (size_t i = 0; i < connected.size(); ++i) {
+        ConnectController(i, connected[i]);
     }
+    return;
 }
 
-void Java_org_yuzu_yuzu_1emu_features_input_NativeInput_resetControllerMappings(
-    JNIEnv* env, jobject j_obj, jint j_player_index) {
-    // Clear all previous mappings
+void Binder::NativeInput_resetControllerMappings(int32_t playerIndex) {
     for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetButtonParam(button_id, {});
         });
     }
     for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
-        ApplyControllerConfig(j_player_index, [&](Core::HID::EmulatedController* controller) {
+        ApplyControllerConfig(playerIndex, [&](Core::HID::EmulatedController* controller) {
             controller->SetStickParam(analog_id, {});
         });
     }
+    return;
 }
-
-} // extern "C"

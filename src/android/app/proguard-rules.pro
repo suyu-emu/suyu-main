@@ -22,3 +22,10 @@
 -dontwarn java.beans.Introspector
 -dontwarn java.beans.VetoableChangeListener
 -dontwarn java.beans.VetoableChangeSupport
+
+# Protobuf lite (javalite): MessageSchema reads message fields reflectively by
+# name (e.g. "directory_"). Request-message fields are write-only from R8's
+# point of view, so R8 removes them and reflection crashes at runtime.
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}

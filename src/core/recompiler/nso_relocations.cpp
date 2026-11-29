@@ -15,6 +15,18 @@ namespace {
 
 constexpr std::uint64_t NsoModuleAddressSpaceSize = std::uint64_t{1} << 32;
 
+// Checks whether a u64 count fits in size_t. The comparison only exists on
+// hosts where size_t is narrower than u64; on 64-bit hosts it is discarded
+// at compile time so it cannot trip -Wtautological-type-limit-compare.
+template <typename T>
+constexpr bool ExceedsSizeT(T value) {
+    if constexpr (sizeof(T) > sizeof(std::size_t)) {
+        return value > std::numeric_limits<std::size_t>::max();
+    } else {
+        return false;
+    }
+}
+
 bool RangeFits(std::uint64_t offset, std::uint64_t size, std::uint64_t limit) {
     return offset <= limit && size <= limit - offset;
 }
@@ -218,7 +230,7 @@ NsoRelocationPlanResult PlanNsoRelocationsImpl(std::uint64_t module_image_size,
         (dynamic.plt_rela &&
          !ValidateTableShape(*dynamic.plt_rela, NsoRelaTableKind::ProcedureLinkage,
                              module_image_size, max_writes, write_count, result.error)) ||
-        write_count > std::numeric_limits<std::size_t>::max()) {
+        ExceedsSizeT(write_count)) {
         if (result.error.empty()) {
             result.error = "NSO relocation plan is unsupported on this host";
         }

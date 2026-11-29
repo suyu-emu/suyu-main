@@ -70,8 +70,12 @@ Result IScreenShotApplicationService::SaveScreenShotEx1(
 
 void IScreenShotApplicationService::CaptureAndSaveScreenshot(AlbumReportOption report_option) {
     auto& renderer = system.Renderer();
-    Layout::FramebufferLayout layout =
-        Layout::DefaultFrameLayout(screenshot_width, screenshot_height);
+    Layout::FramebufferLayout layout{
+        .width = screenshot_width,
+        .height = screenshot_height,
+        .screen = {0, 0, screenshot_width, screenshot_height},
+        .is_srgb = false,
+    };
 
     const Capture::ScreenShotAttribute attribute{
         .unknown_0{},

@@ -15,6 +15,18 @@ namespace suyu::recomp {
 namespace {
 
 constexpr std::uint32_t Mod0Magic = 0x30444F4D; // "MOD0", little-endian
+
+// Checks whether a u64 count fits in size_t. The comparison only exists on
+// hosts where size_t is narrower than u64; on 64-bit hosts it is discarded
+// at compile time so it cannot trip -Wtautological-type-limit-compare.
+template <typename T>
+constexpr bool ExceedsSizeT(T value) {
+    if constexpr (sizeof(T) > sizeof(std::size_t)) {
+        return value > std::numeric_limits<std::size_t>::max();
+    } else {
+        return false;
+    }
+}
 constexpr std::uint64_t MinimumMod0HeaderSize = 0x1C;
 
 constexpr std::int64_t DtNull = 0;
@@ -213,7 +225,7 @@ bool ParseRelaTable(const NsoModuleView& module, const std::optional<std::uint64
         return false;
     }
     const std::uint64_t count = *size / entry_size;
-    if (count > remaining_relocations || count > std::numeric_limits<std::size_t>::max()) {
+    if (count > remaining_relocations || ExceedsSizeT(count)) {
         error = "RELA tables exceed the configured relocation-entry limit";
         return false;
     }

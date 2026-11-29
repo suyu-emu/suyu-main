@@ -8,6 +8,16 @@
 
 #include <fmt/format.h>
 
+#if __has_include(<syslog.h>)
+#include <syslog.h>
+#undef LOG_TRACE
+#undef LOG_DEBUG
+#undef LOG_INFO
+#undef LOG_WARNING
+#undef LOG_ERROR
+#undef LOG_CRITICAL
+#endif
+
 #include "common/logging/formatter.h"
 #include "common/logging/types.h"
 

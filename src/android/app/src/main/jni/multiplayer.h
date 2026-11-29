@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2025 suyu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -59,7 +59,6 @@ public:
     bool NetworkInit();
 
     void AddNetPlayMessage(int status, const std::string& msg);
-    void AddNetPlayMessage(jint type, jstring msg);
 
     void ClearChat();
 

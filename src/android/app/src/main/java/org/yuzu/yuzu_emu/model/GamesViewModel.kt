@@ -155,10 +155,11 @@ class GamesViewModel : ViewModel() {
                         getGameDirsAndExternalContent(!isFirstTimeSetup)
                     }
                     DirectoryType.EXTERNAL_CONTENT -> {
-                        addExternalContentDir(gameDir.uriString)
+                        addExternalContentDir(gameDir.path)
                         NativeConfig.saveGlobalConfig()
                         getGameDirsAndExternalContent()
                     }
+                    else -> {}
                 }
             }
 
@@ -184,8 +185,9 @@ class GamesViewModel : ViewModel() {
                             NativeConfig.setGameDirs(gameDirs.filter { it.type == DirectoryType.GAME }.toTypedArray())
                         }
                         DirectoryType.EXTERNAL_CONTENT -> {
-                            removeExternalContentDir(gameDir.uriString)
+                            removeExternalContentDir(gameDir.path)
                         }
+                        else -> {}
                     }
                     getGameDirsAndExternalContent()
                 }
@@ -220,7 +222,11 @@ class GamesViewModel : ViewModel() {
     private fun getGameDirsAndExternalContent(reloadList: Boolean = false) {
         val gameDirs = NativeConfig.getGameDirs().toMutableList()
         val externalContentDirs = NativeConfig.getExternalContentDirs().map {
-            GameDir(it, false, DirectoryType.EXTERNAL_CONTENT)
+            GameDir.newBuilder()
+                .setPath(it)
+                .setDeepScan(false)
+                .setType(DirectoryType.EXTERNAL_CONTENT)
+                .build()
         }
         gameDirs.addAll(externalContentDirs)
         _folders.value = gameDirs

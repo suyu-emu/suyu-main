@@ -3,10 +3,11 @@
 
 /**
  * @file native_freedreno.cpp
- * @brief JNI bindings for Freedreno/Turnip GPU driver configuration.
+ * @brief Binder backend for Freedreno/Turnip GPU driver configuration.
  *
  * Provides runtime configuration of Mesa Freedreno environment variables
- * for the Turnip Vulkan driver on Adreno GPUs.
+ * for the Turnip Vulkan driver on Adreno GPUs. Runs inside the backend
+ * process so that the variables are visible to the Vulkan driver.
  *
  * @see https://docs.mesa3d.org/drivers/freedreno.html
  */
@@ -20,9 +21,7 @@
 #include <string>
 #include <sys/stat.h>
 
-#include <jni.h>
-
-#include "common/android/android_common.h"
+#include "binder.h"
 #include "common/logging.h"
 #include "native.h"
 
@@ -138,26 +137,20 @@ bool SaveConfigToFile(const std::string& config_path) {
 
 } // anonymous namespace
 
-extern "C" {
-
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_setFreedrenoBasePath(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jbasePath) {
-    g_base_path = Common::Android::GetJString(env, jbasePath);
+void Binder::NativeFreedrenoConfig_setFreedrenoBasePath(const std::string& basePath) {
+    g_base_path = basePath;
+    return;
 }
 
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_initializeFreedrenoConfig(
-    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+void Binder::NativeFreedrenoConfig_initializeFreedrenoConfig() {
     if (!g_config) {
         g_config = std::make_unique<FreedrenoConfig>();
         LOG_INFO(Frontend, "[Freedreno] Configuration system initialized");
     }
+    return;
 }
 
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_saveFreedrenoConfig(
-    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+void Binder::NativeFreedrenoConfig_saveFreedrenoConfig() {
     if (!g_config) {
         LOG_WARNING(Frontend, "[Freedreno] Cannot save: not initialized");
         return;
@@ -182,11 +175,10 @@ Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_saveFreedrenoConfig(
 
     LOG_INFO(Frontend, "[Freedreno] Saved {} variables to {}",
              g_config->env_vars.size(), config_path);
+    return;
 }
 
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_reloadFreedrenoConfig(
-    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+void Binder::NativeFreedrenoConfig_reloadFreedrenoConfig() {
     if (!g_config) {
         LOG_WARNING(Frontend, "[Freedreno] Cannot reload: not initialized");
         return;
@@ -235,90 +227,87 @@ Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_reloadFreedrenoConfig(
         LOG_INFO(Frontend, "[Freedreno] Loaded {} variables:", g_config->env_vars.size());
         LogActiveVariables();
     }
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_setFreedrenoEnv(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jvarName, jstring jvalue) {
+void Binder::NativeFreedrenoConfig_setFreedrenoEnv(const std::string& varName, const std::string& value, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto var_name = Common::Android::GetJString(env, jvarName);
-    auto value = Common::Android::GetJString(env, jvalue);
-
-    if (var_name.empty()) {
-        return JNI_FALSE;
+    if (varName.empty()) {
+        *ret = false;
+        return;
     }
 
-    g_config->env_vars[var_name] = value;
+    g_config->env_vars[varName] = value;
 
-    if (!ApplyEnvironmentVariable(var_name, value)) {
-        return JNI_FALSE;
+    if (!ApplyEnvironmentVariable(varName, value)) {
+        *ret = false;
+        return;
     }
 
-    LOG_INFO(Frontend, "[Freedreno] Set {}={}", var_name, value);
+    LOG_INFO(Frontend, "[Freedreno] Set {}={}", varName, value);
 
-    if (var_name == "FD_DEV_FEATURES") {
+    if (varName == "FD_DEV_FEATURES") {
         LOG_INFO(Frontend, "[Freedreno] FD_DEV_FEATURES enabled: {}", value);
     }
 
-    return JNI_TRUE;
+    *ret = true;
+    return;
 }
 
-JNIEXPORT jstring JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_getFreedrenoEnv(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jvarName) {
+void Binder::NativeFreedrenoConfig_getFreedrenoEnv(const std::string& varName, std::string* ret) {
     if (!g_config) {
-        return env->NewStringUTF("");
+        *ret = "";
+        return;
     }
 
-    auto var_name = Common::Android::GetJString(env, jvarName);
-    auto it = g_config->env_vars.find(var_name);
+    auto it = g_config->env_vars.find(varName);
 
     if (it != g_config->env_vars.end()) {
-        return env->NewStringUTF(it->second.c_str());
+        *ret = it->second;
+        return;
     }
 
-    return env->NewStringUTF("");
+    *ret = "";
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_isFreedrenoEnvSet(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jvarName) {
+void Binder::NativeFreedrenoConfig_isFreedrenoEnvSet(const std::string& varName, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto var_name = Common::Android::GetJString(env, jvarName);
-    auto it = g_config->env_vars.find(var_name);
+    auto it = g_config->env_vars.find(varName);
 
-    return (it != g_config->env_vars.end() && !it->second.empty()) ? JNI_TRUE : JNI_FALSE;
+    *ret = it != g_config->env_vars.end() && !it->second.empty();
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_clearFreedrenoEnv(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jvarName) {
+void Binder::NativeFreedrenoConfig_clearFreedrenoEnv(const std::string& varName, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto var_name = Common::Android::GetJString(env, jvarName);
-    auto it = g_config->env_vars.find(var_name);
+    auto it = g_config->env_vars.find(varName);
 
     if (it != g_config->env_vars.end()) {
         g_config->env_vars.erase(it);
-        unsetenv(var_name.c_str());
-        LOG_INFO(Frontend, "[Freedreno] Cleared {}", var_name);
-        return JNI_TRUE;
+        unsetenv(varName.c_str());
+        LOG_INFO(Frontend, "[Freedreno] Cleared {}", varName);
+        *ret = true;
+        return;
     }
 
-    return JNI_FALSE;
+    *ret = false;
+    return;
 }
 
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_clearAllFreedrenoEnv(
-    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+void Binder::NativeFreedrenoConfig_clearAllFreedrenoEnv() {
     if (!g_config) {
         return;
     }
@@ -333,13 +322,13 @@ Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_clearAllFreedrenoEnv(
     if (count > 0) {
         LOG_INFO(Frontend, "[Freedreno] Cleared all {} variables", count);
     }
+    return;
 }
 
-JNIEXPORT jstring JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_getFreedrenoEnvSummary(
-    JNIEnv* env, [[maybe_unused]] jobject obj) {
+void Binder::NativeFreedrenoConfig_getFreedrenoEnvSummary(std::string* ret) {
     if (!g_config || g_config->env_vars.empty()) {
-        return env->NewStringUTF("");
+        *ret = "";
+        return;
     }
 
     std::string summary;
@@ -350,133 +339,134 @@ Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_getFreedrenoEnvSummary(
         summary += key + "=" + value;
     }
 
-    return env->NewStringUTF(summary.c_str());
+    *ret = summary;
+    return;
 }
 
-JNIEXPORT void JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_setCurrentProgramId(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
-    g_current_program_id = Common::Android::GetJString(env, jprogramId);
+void Binder::NativeFreedrenoConfig_setCurrentProgramId(const std::string& programId) {
+    g_current_program_id = programId;
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_loadPerGameConfig(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
+void Binder::NativeFreedrenoConfig_loadPerGameConfig(const std::string& programId, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto program_id = Common::Android::GetJString(env, jprogramId);
-    if (program_id.empty()) {
-        return JNI_FALSE;
+    if (programId.empty()) {
+        *ret = false;
+        return;
     }
 
     // Clear current environment variables first
     ClearAllEnvironmentVariables();
-    g_current_program_id = program_id;
+    g_current_program_id = programId;
 
     // Try to load per-game config - do NOT fall back to global
     // Per-game config should start empty if no config exists yet
-    std::string per_game_path = GetPerGameConfigPath(program_id);
+    std::string per_game_path = GetPerGameConfigPath(programId);
     if (LoadConfigFromFile(per_game_path)) {
-        LOG_INFO(Frontend, "[Freedreno] Loaded per-game config for {}", program_id);
+        LOG_INFO(Frontend, "[Freedreno] Loaded per-game config for {}", programId);
         LogActiveVariables();
-        return JNI_TRUE;
+        *ret = true;
+        return;
     }
 
     // No per-game config exists - start with empty config
-    LOG_INFO(Frontend, "[Freedreno] No per-game config for {}, starting empty", program_id);
-    return JNI_FALSE;
+    LOG_INFO(Frontend, "[Freedreno] No per-game config for {}, starting empty", programId);
+    *ret = false;
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_loadPerGameConfigWithGlobalFallback(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
+void Binder::NativeFreedrenoConfig_loadPerGameConfigWithGlobalFallback(const std::string& programId, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto program_id = Common::Android::GetJString(env, jprogramId);
-    if (program_id.empty()) {
-        return JNI_FALSE;
+    if (programId.empty()) {
+        *ret = false;
+        return;
     }
 
     // Clear current environment variables first
     ClearAllEnvironmentVariables();
-    g_current_program_id = program_id;
+    g_current_program_id = programId;
 
     // Try to load per-game config first
-    std::string per_game_path = GetPerGameConfigPath(program_id);
+    std::string per_game_path = GetPerGameConfigPath(programId);
     if (LoadConfigFromFile(per_game_path)) {
-        LOG_INFO(Frontend, "[Freedreno] Loaded per-game config for {}", program_id);
+        LOG_INFO(Frontend, "[Freedreno] Loaded per-game config for {}", programId);
         LogActiveVariables();
-        return JNI_TRUE;
+        *ret = true;
+        return;
     }
 
     // Fall back to global config for emulation
     std::string global_path = GetConfigPath();
     if (LoadConfigFromFile(global_path)) {
-        LOG_INFO(Frontend, "[Freedreno] No per-game config for {}, using global for emulation", program_id);
+        LOG_INFO(Frontend, "[Freedreno] No per-game config for {}, using global for emulation", programId);
         LogActiveVariables();
     }
 
-    return JNI_FALSE;
+    *ret = false;
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_savePerGameConfig(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
+void Binder::NativeFreedrenoConfig_savePerGameConfig(const std::string& programId, bool* ret) {
     if (!g_config) {
-        return JNI_FALSE;
+        *ret = false;
+        return;
     }
 
-    auto program_id = Common::Android::GetJString(env, jprogramId);
-    if (program_id.empty()) {
-        return JNI_FALSE;
+    if (programId.empty()) {
+        *ret = false;
+        return;
     }
 
     EnsurePerGameConfigDir();
-    std::string config_path = GetPerGameConfigPath(program_id);
+    std::string config_path = GetPerGameConfigPath(programId);
 
     if (SaveConfigToFile(config_path)) {
-        LOG_INFO(Frontend, "[Freedreno] Saved per-game config for {}", program_id);
-        return JNI_TRUE;
+        LOG_INFO(Frontend, "[Freedreno] Saved per-game config for {}", programId);
+        *ret = true;
+        return;
     }
 
-    return JNI_FALSE;
+    *ret = false;
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_hasPerGameConfig(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
-    auto program_id = Common::Android::GetJString(env, jprogramId);
-    if (program_id.empty()) {
-        return JNI_FALSE;
+void Binder::NativeFreedrenoConfig_hasPerGameConfig(const std::string& programId, bool* ret) {
+    if (programId.empty()) {
+        *ret = false;
+        return;
     }
 
-    std::string config_path = GetPerGameConfigPath(program_id);
+    std::string config_path = GetPerGameConfigPath(programId);
     FILE* file = fopen(config_path.c_str(), "r");
     if (file) {
         fclose(file);
-        return JNI_TRUE;
+        *ret = true;
+        return;
     }
-    return JNI_FALSE;
+    *ret = false;
+    return;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_yuzu_yuzu_1emu_utils_NativeFreedrenoConfig_deletePerGameConfig(
-    JNIEnv* env, [[maybe_unused]] jobject obj, jstring jprogramId) {
-    auto program_id = Common::Android::GetJString(env, jprogramId);
-    if (program_id.empty()) {
-        return JNI_FALSE;
+void Binder::NativeFreedrenoConfig_deletePerGameConfig(const std::string& programId, bool* ret) {
+    if (programId.empty()) {
+        *ret = false;
+        return;
     }
 
-    std::string config_path = GetPerGameConfigPath(program_id);
+    std::string config_path = GetPerGameConfigPath(programId);
     if (remove(config_path.c_str()) == 0) {
-        LOG_INFO(Frontend, "[Freedreno] Deleted per-game config for {}", program_id);
-        return JNI_TRUE;
+        LOG_INFO(Frontend, "[Freedreno] Deleted per-game config for {}", programId);
+        *ret = true;
+        return;
     }
-    return JNI_FALSE;
+    *ret = false;
+    return;
 }
-
-} // extern "C"

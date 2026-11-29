@@ -8,6 +8,7 @@ package org.yuzu.yuzu_emu.utils
 
 import android.database.Cursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedInputStream
@@ -89,22 +90,18 @@ object FileUtil {
      * @param openMode will be one of "r", "r", "rw", "wa", "rwa"
      * @return file descriptor
      */
-    @JvmStatic
-    fun openContentUri(path: String, openMode: String?): Int {
+    fun openContentUri(path: String, openMode: String?): ParcelFileDescriptor? {
         try {
             val uri = Uri.parse(path)
             val parcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, openMode!!)
             if (parcelFileDescriptor == null) {
                 Log.error("[FileUtil]: Cannot get the file descriptor from uri: $path")
-                return -1
             }
-            val fileDescriptor = parcelFileDescriptor.detachFd()
-            parcelFileDescriptor.close()
-            return fileDescriptor
+            return parcelFileDescriptor
         } catch (e: Exception) {
             Log.error("[FileUtil]: Cannot open content uri, error: " + e.message)
         }
-        return -1
+        return null
     }
 
     /**
@@ -238,7 +235,6 @@ object FileUtil {
      * @param path content uri path
      * @return long file size
      */
-    @JvmStatic
     fun getFileSize(path: String): Long {
         val resolver = context.contentResolver
         val columns = arrayOf(

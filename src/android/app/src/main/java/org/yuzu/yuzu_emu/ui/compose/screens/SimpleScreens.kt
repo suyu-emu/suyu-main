@@ -66,11 +66,12 @@ fun GameFoldersScreen(
         ) {
             items(folders) { folder ->
                 SuyuRow(
-                    title = Uri.parse(folder.uriString).path ?: folder.uriString,
+                    title = Uri.parse(folder.path).path ?: folder.path,
                     description = stringResource(
                         when (folder.type) {
                             DirectoryType.GAME -> R.string.games
                             DirectoryType.EXTERNAL_CONTENT -> R.string.external_content
+                            else -> R.string.games
                         }
                     ),
                     trailing = {

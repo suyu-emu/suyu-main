@@ -3,8 +3,11 @@
 
 package org.yuzu.yuzu_emu.utils
 
+import android.os.RemoteException
+import org.yuzu.yuzu_emu.Backend
+
 /**
- * Provides access to Freedreno/Turnip driver configuration through JNI bindings.
+ * Provides access to Freedreno/Turnip driver configuration through the backend binder.
  *
  * This class allows Java/Kotlin code to configure Freedreno environment variables
  * for the GPU driver (Turnip/Freedreno) that runs in the emulator on Android.
@@ -16,52 +19,158 @@ package org.yuzu.yuzu_emu.utils
 object NativeFreedrenoConfig {
 
     @Synchronized
-    external fun setFreedrenoBasePath(basePath: String)
+    fun setFreedrenoBasePath(basePath: String) {
+        try {
+            Backend.stub.NativeFreedrenoConfig_setFreedrenoBasePath(basePath)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun initializeFreedrenoConfig()
+    fun initializeFreedrenoConfig() {
+        try {
+            Backend.stub.NativeFreedrenoConfig_initializeFreedrenoConfig()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun saveFreedrenoConfig()
+    fun saveFreedrenoConfig() {
+        try {
+            Backend.stub.NativeFreedrenoConfig_saveFreedrenoConfig()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun reloadFreedrenoConfig()
+    fun reloadFreedrenoConfig() {
+        try {
+            Backend.stub.NativeFreedrenoConfig_reloadFreedrenoConfig()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun setFreedrenoEnv(varName: String, value: String): Boolean
+    fun setFreedrenoEnv(varName: String, value: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_setFreedrenoEnv(varName, value)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun getFreedrenoEnv(varName: String): String
+    fun getFreedrenoEnv(varName: String): String {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_getFreedrenoEnv(varName)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return ""
+        }
+    }
 
     @Synchronized
-    external fun isFreedrenoEnvSet(varName: String): Boolean
+    fun isFreedrenoEnvSet(varName: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_isFreedrenoEnvSet(varName)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun clearFreedrenoEnv(varName: String): Boolean
+    fun clearFreedrenoEnv(varName: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_clearFreedrenoEnv(varName)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun clearAllFreedrenoEnv()
+    fun clearAllFreedrenoEnv() {
+        try {
+            Backend.stub.NativeFreedrenoConfig_clearAllFreedrenoEnv()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun getFreedrenoEnvSummary(): String
+    fun getFreedrenoEnvSummary(): String {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_getFreedrenoEnvSummary()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return ""
+        }
+    }
 
     @Synchronized
-    external fun setCurrentProgramId(programId: String)
+    fun setCurrentProgramId(programId: String) {
+        try {
+            Backend.stub.NativeFreedrenoConfig_setCurrentProgramId(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     @Synchronized
-    external fun loadPerGameConfig(programId: String): Boolean
+    fun loadPerGameConfig(programId: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_loadPerGameConfig(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun loadPerGameConfigWithGlobalFallback(programId: String): Boolean
+    fun loadPerGameConfigWithGlobalFallback(programId: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_loadPerGameConfigWithGlobalFallback(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun savePerGameConfig(programId: String): Boolean
+    fun savePerGameConfig(programId: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_savePerGameConfig(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun hasPerGameConfig(programId: String): Boolean
+    fun hasPerGameConfig(programId: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_hasPerGameConfig(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     @Synchronized
-    external fun deletePerGameConfig(programId: String): Boolean
+    fun deletePerGameConfig(programId: String): Boolean {
+        try {
+            return Backend.stub.NativeFreedrenoConfig_deletePerGameConfig(programId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 }
 
 /**

@@ -37,6 +37,17 @@ struct fmt::formatter<SwapStructT<T, U>> {
     }
 };
 
+// Android: <syslog.h> (pulled in transitively by the binder NDK headers)
+// defines LOG_* priority macros that collide with the logging macros below.
+#if defined(__ANDROID__)
+#undef LOG_TRACE
+#undef LOG_DEBUG
+#undef LOG_INFO
+#undef LOG_WARNING
+#undef LOG_ERROR
+#undef LOG_CRITICAL
+#endif
+
 #ifdef _DEBUG
 #define LOG_TRACE(log_class, ...) \
     Common::Log::FmtLogMessage(Common::Log::Class::log_class, Common::Log::Level::Trace, \

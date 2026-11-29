@@ -10,8 +10,10 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.RemoteException
 import android.widget.Toast
 import androidx.preference.PreferenceManager
+import org.yuzu.yuzu_emu.Backend
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.dialogs.ChatMessage
@@ -19,7 +21,7 @@ import java.net.Inet4Address
 import androidx.core.content.edit
 
 object NetPlayManager {
-    external fun netPlayCreateRoom(
+    fun netPlayCreateRoom(
         ipAddress: String,
         port: Int,
         username: String,
@@ -29,26 +31,132 @@ object NetPlayManager {
         roomName: String,
         maxPlayers: Int,
         isPublic: Boolean
-    ): Int
+    ): Int {
+        try {
+            return Backend.stub.NetPlayManager_netPlayCreateRoom(
+                ipAddress,
+                port,
+                username,
+                preferredGameName,
+                preferredGameId,
+                password,
+                roomName,
+                maxPlayers,
+                isPublic
+            )
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return -1
+        }
+    }
 
-    external fun netPlayJoinRoom(
+    fun netPlayJoinRoom(
         ipAddress: String,
         port: Int,
         username: String,
         password: String
-    ): Int
+    ): Int {
+        try {
+            return Backend.stub.NetPlayManager_netPlayJoinRoom(ipAddress, port, username, password)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return -1
+        }
+    }
 
-    external fun netPlayRoomInfo(): Array<String>
-    external fun netPlayIsJoined(): Boolean
-    external fun netPlayIsHostedRoom(): Boolean
-    external fun netPlaySendMessage(msg: String)
-    external fun netPlayKickUser(username: String)
-    external fun netPlayLeaveRoom()
-    external fun netPlayIsModerator(): Boolean
-    external fun netPlayGetBanList(): Array<String>
-    external fun netPlayBanUser(username: String)
-    external fun netPlayUnbanUser(username: String)
-    external fun netPlayGetPublicRooms(): Array<String>
+    fun netPlayRoomInfo(): Array<String> {
+        try {
+            return Backend.stub.NetPlayManager_netPlayRoomInfo()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return emptyArray()
+        }
+    }
+
+    fun netPlayIsJoined(): Boolean {
+        try {
+            return Backend.stub.NetPlayManager_netPlayIsJoined()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
+
+    fun netPlayIsHostedRoom(): Boolean {
+        try {
+            return Backend.stub.NetPlayManager_netPlayIsHostedRoom()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
+
+    fun netPlaySendMessage(msg: String) {
+        try {
+            Backend.stub.NetPlayManager_netPlaySendMessage(msg)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun netPlayKickUser(username: String) {
+        try {
+            Backend.stub.NetPlayManager_netPlayKickUser(username)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun netPlayLeaveRoom() {
+        try {
+            Backend.stub.NetPlayManager_netPlayLeaveRoom()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun netPlayIsModerator(): Boolean {
+        try {
+            return Backend.stub.NetPlayManager_netPlayIsModerator()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
+
+    fun netPlayGetBanList(): Array<String> {
+        try {
+            return Backend.stub.NetPlayManager_netPlayGetBanList()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return emptyArray()
+        }
+    }
+
+    fun netPlayBanUser(username: String) {
+        try {
+            Backend.stub.NetPlayManager_netPlayBanUser(username)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun netPlayUnbanUser(username: String) {
+        try {
+            Backend.stub.NetPlayManager_netPlayUnbanUser(username)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun netPlayGetPublicRooms(): Array<String> {
+        try {
+            return Backend.stub.NetPlayManager_netPlayGetPublicRooms()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return emptyArray()
+        }
+    }
 
     data class RoomInfo(
         val name: String,

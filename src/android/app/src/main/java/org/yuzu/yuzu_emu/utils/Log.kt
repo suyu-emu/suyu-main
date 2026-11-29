@@ -1,27 +1,59 @@
-// SPDX-FileCopyrightText: Copyright 2025 suyu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 package org.yuzu.yuzu_emu.utils
-import org.yuzu.yuzu_emu.NativeLibrary
 
 import android.os.Build
+import android.os.RemoteException
+import org.yuzu.yuzu_emu.Backend
+import org.yuzu.yuzu_emu.NativeLibrary
 
 object Log {
     // Tracks whether we should share the old log or the current log
     var gameLaunched = false
 
-    external fun debug(message: String)
+    fun debug(message: String) {
+        try {
+            Backend.stub.Log_debug(message)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
-    external fun warning(message: String)
+    fun warning(message: String) {
+        try {
+            Backend.stub.Log_warning(message)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
-    external fun info(message: String)
+    fun info(message: String) {
+        try {
+            Backend.stub.Log_info(message)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
-    external fun error(message: String)
+    fun error(message: String) {
+        try {
+            Backend.stub.Log_error(message)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
-    external fun critical(message: String)
+    fun critical(message: String) {
+        try {
+            Backend.stub.Log_critical(message)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     fun logDeviceInfo() {
         info("Device Manufacturer - ${Build.MANUFACTURER}")

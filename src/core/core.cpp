@@ -355,9 +355,17 @@ struct System::Impl {
         // Loader inventory is complete here; publication below may immediately
         // make guest threads runnable on the window-system thread.
         if (HasRecompPrepareCallback()) {
-            RecompModules modules;
-            if (app_loader->ReadNSOModules(modules) != Loader::ResultStatus::Success ||
-                !PrepareRecompProcess(*process->GetHandle(), modules)) {
+            Loader::AppLoader::Modules modules;
+            if (app_loader->ReadNSOModules(modules) != Loader::ResultStatus::Success) {
+                LOG_CRITICAL(Core, "Static-image preparation failed before process publication");
+                ShutdownMainProcess();
+                return SystemResultStatus::ErrorLoader;
+            }
+            RecompModules recomp_modules;
+            for (const auto& [addr, info] : modules) {
+                recomp_modules.emplace(addr, info.name);
+            }
+            if (!PrepareRecompProcess(*process->GetHandle(), recomp_modules)) {
                 LOG_CRITICAL(Core, "Static-image preparation failed before process publication");
                 ShutdownMainProcess();
                 return SystemResultStatus::ErrorLoader;

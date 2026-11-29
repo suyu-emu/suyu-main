@@ -496,16 +496,16 @@ void Config::SavePlayerValues(const std::size_t player_index) {
         WriteIntegerSetting(std::string(player_prefix).append("vibration_strength"),
                             player.vibration_strength, std::make_optional(100));
         WriteIntegerSetting(std::string(player_prefix).append("body_color_left"),
-                            player.body_color_left,
+                            static_cast<uint32_t>(player.body_color_left),
                             std::make_optional(Settings::JOYCON_BODY_NEON_BLUE));
         WriteIntegerSetting(std::string(player_prefix).append("body_color_right"),
-                            player.body_color_right,
+                            static_cast<uint32_t>(player.body_color_right),
                             std::make_optional(Settings::JOYCON_BODY_NEON_RED));
         WriteIntegerSetting(std::string(player_prefix).append("button_color_left"),
-                            player.button_color_left,
+                            static_cast<uint32_t>(player.button_color_left),
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_BLUE));
         WriteIntegerSetting(std::string(player_prefix).append("button_color_right"),
-                            player.button_color_right,
+                            static_cast<uint32_t>(player.button_color_right),
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_RED));
     }
 }

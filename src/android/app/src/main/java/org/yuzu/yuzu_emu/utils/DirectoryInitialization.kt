@@ -10,9 +10,7 @@ import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.features.settings.model.BooleanSetting
 import org.yuzu.yuzu_emu.features.settings.model.IntSetting
 import org.yuzu.yuzu_emu.features.settings.model.Settings
-import org.yuzu.yuzu_emu.overlay.model.OverlayControlData
-import org.yuzu.yuzu_emu.overlay.model.OverlayControl
-import org.yuzu.yuzu_emu.overlay.model.OverlayLayout
+import org.yuzu.yuzu_emu.overlay.model.*
 import org.yuzu.yuzu_emu.utils.PreferenceUtil.migratePreference
 
 object DirectoryInitialization {
@@ -172,7 +170,7 @@ object DirectoryInitialization {
                     foldableYPosition = foldablePosition.second
                 }
 
-                val controlData = OverlayControlData(
+                val controlData = OverlayControlData.getDefaultInstance().initialize(
                     buttonId,
                     buttonEnabled,
                     Pair(landscapeXPosition, landscapeYPosition),

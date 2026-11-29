@@ -9,6 +9,7 @@ package org.yuzu.yuzu_emu.model
 import android.content.Intent
 import android.net.Uri
 import android.os.Parcelable
+import androidx.annotation.Keep
 import java.util.HashSet
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
@@ -22,15 +23,16 @@ import org.yuzu.yuzu_emu.utils.NativeConfig
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+@Keep
 @Parcelize
 @Serializable
 class Game(
-    val title: String = "",
-    val path: String,
-    val programId: String = "",
-    val developer: String = "",
-    var version: String = "",
-    val isHomebrew: Boolean = false
+    @Keep val title: String = "",
+    @Keep val path: String,
+    @Keep val programId: Long = 0L,
+    @Keep val developer: String = "",
+    @Keep var version: String = "",
+    @Keep val isHomebrew: Boolean = false
 ) : Parcelable {
     val keyAddedToLibraryTime get() = "${path}_AddedToLibraryTime"
     val keyLastPlayedTime get() = "${path}_LastPlayed"
@@ -63,7 +65,7 @@ class Game(
         }.zip"
 
     val saveDir: String
-        get() = NativeConfig.getSaveDir() + NativeLibrary.getSavePath(programId)
+        get() = NativeConfig.getSaveDir() + NativeLibrary.getSavePath(programId.toString())
 
     val addonDir: String
         get() = DirectoryInitialization.userDirectory + "/load/" + programIdHex + "/"

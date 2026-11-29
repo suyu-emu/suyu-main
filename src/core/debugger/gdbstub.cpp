@@ -660,13 +660,21 @@ void GDBStub::HandleRcmd(const std::vector<u8>& command) {
     if (command_str == "fastmem" || command_str == "get fastmem") {
         if (Settings::IsFastmemEnabled()) {
             const auto& impl = page_table.GetImpl();
-            const auto region = reinterpret_cast<uintptr_t>(impl.fastmem_arena);
             const auto region_bits = impl.current_address_space_width_in_bits;
             const auto region_size = 1ULL << region_bits;
+#ifdef __ANDROID__
+            // Fixed identity mapping: the host address range equals the
+            // guest address range starting at zero.
+            reply = fmt::format("Region bits:  {}\n"
+                                "Host address: {:#x} - {:#x} (identity)\n",
+                                region_bits, 0, region_size - 1);
+#else
+            const auto region = reinterpret_cast<uintptr_t>(impl.fastmem_arena);
 
             reply = fmt::format("Region bits:  {}\n"
                                 "Host address: {:#x} - {:#x}\n",
                                 region_bits, region, region + region_size - 1);
+#endif
         } else {
             reply = "Fastmem is not enabled.\n";
         }

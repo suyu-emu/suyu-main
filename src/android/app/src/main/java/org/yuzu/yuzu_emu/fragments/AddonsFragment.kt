@@ -58,10 +58,10 @@ class AddonsFragment : Fragment() {
             addons = addons,
             onBack = { requireActivity().onBackPressedDispatcher.onBackPressed() },
             onToggle = { patch, checked ->
-                if (PatchType.from(patch.type) == PatchType.Update && checked) {
+                if (patch.type == PatchType.Update && checked) {
                     addonViewModel.enableOnlyThisUpdate(patch)
                 } else {
-                    patch.enabled = checked
+                    addonViewModel.setAddonEnabled(patch, checked)
                 }
             },
             onDelete = { addonViewModel.setAddonToDelete(it) },
@@ -184,7 +184,7 @@ class AddonsFragment : Fragment() {
                 fragmentManager = parentFragmentManager,
                 addonViewModel = addonViewModel,
                 documents = documents,
-                programId = args.game.programId
+                programId = args.game.programId.toString()
             )
         }
 }

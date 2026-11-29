@@ -16,22 +16,19 @@ import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
-import java.io.Serializable
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.applets.keyboard.ui.KeyboardDialogFragment
+import java.util.concurrent.locks.LockSupport
 
-@Keep
+typealias KeyboardConfig = org.yuzu.yuzu_emu.ipc.KeyboardConfig
+
+typealias KeyboardData = org.yuzu.yuzu_emu.ipc.KeyboardData
+
+// Corresponds to Service::AM::Applets::SwkbdResult
+typealias SwkbdResult = org.yuzu.yuzu_emu.ipc.SwkbdResult
+
 object SoftwareKeyboard {
-    lateinit var data: KeyboardData
-    val dataLock = Object()
-
-    private fun executeNormalImpl(config: KeyboardConfig) {
-        val emulationActivity = NativeLibrary.sEmulationActivity.get()
-        data = KeyboardData(SwkbdResult.Cancel.ordinal, "")
-        val fragment = KeyboardDialogFragment.newInstance(config)
-        fragment.show(emulationActivity!!.supportFragmentManager, KeyboardDialogFragment.TAG)
-    }
 
     private fun executeInlineImpl(config: KeyboardConfig) {
         val emulationActivity = NativeLibrary.sEmulationActivity.get()
@@ -64,18 +61,26 @@ object SoftwareKeyboard {
         )
     }
 
-    @JvmStatic
     fun executeNormal(config: KeyboardConfig): KeyboardData {
-        NativeLibrary.sEmulationActivity.get()!!.runOnUiThread { executeNormalImpl(config) }
-        synchronized(dataLock) {
-            dataLock.wait()
+        val result = arrayOf(KeyboardData.getDefaultInstance())
+        val thread = Thread.currentThread()
+        NativeLibrary.sEmulationActivity.get()?.run {
+            runOnUiThread {
+                val fragment = KeyboardDialogFragment(config) { data ->
+                    result[0] = data
+                    LockSupport.unpark(thread)
+                }
+                fragment.show(supportFragmentManager, "KeyboardDialogFragment")
+            }
         }
-        return data
+        LockSupport.park()
+        return result[0]
     }
 
-    @JvmStatic
     fun executeInline(config: KeyboardConfig) {
-        NativeLibrary.sEmulationActivity.get()!!.runOnUiThread { executeInlineImpl(config) }
+        NativeLibrary.sEmulationActivity.get()?.run {
+            runOnUiThread { executeInlineImpl(config) }
+        }
     }
 
     // Corresponds to Service::AM::Applets::SwkbdType
@@ -95,36 +100,4 @@ object SoftwareKeyboard {
         Disabled,
         Enabled
     }
-
-    // Corresponds to Service::AM::Applets::SwkbdResult
-    enum class SwkbdResult {
-        Ok,
-        Cancel
-    }
-
-    @Keep
-    data class KeyboardConfig(
-        var ok_text: String? = null,
-        var header_text: String? = null,
-        var sub_text: String? = null,
-        var guide_text: String? = null,
-        var initial_text: String? = null,
-        var left_optional_symbol_key: Short = 0,
-        var right_optional_symbol_key: Short = 0,
-        var max_text_length: Int = 0,
-        var min_text_length: Int = 0,
-        var initial_cursor_position: Int = 0,
-        var type: Int = 0,
-        var password_mode: Int = 0,
-        var text_draw_type: Int = 0,
-        var key_disable_flags: Int = 0,
-        var use_blur_background: Boolean = false,
-        var enable_backspace_button: Boolean = false,
-        var enable_return_button: Boolean = false,
-        var disable_cancel_button: Boolean = false
-    ) : Serializable
-
-    // Corresponds to Frontend::KeyboardData
-    @Keep
-    data class KeyboardData(var result: Int, var text: String)
 }

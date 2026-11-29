@@ -4,10 +4,12 @@
 package org.yuzu.yuzu_emu.utils
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.util.*
 import org.yuzu.yuzu_emu.model.MinimalDocumentFile
+import java.io.FileDescriptor
 
 class DocumentsTree {
     private var root: DocumentsNode? = null
@@ -19,9 +21,10 @@ class DocumentsTree {
         root!!.isDirectory = true
     }
 
-    fun openContentUri(filepath: String, openMode: String?): Int {
-        val node = resolvePath(filepath) ?: return -1
-        return FileUtil.openContentUri(node.uri.toString(), openMode)
+    fun openContentUri(filepath: String, openMode: String?): ParcelFileDescriptor? {
+        resolvePath(filepath)?.let { node ->
+            return FileUtil.openContentUri(node.uri.toString(), openMode)
+        }?: return null
     }
 
     fun getFileSize(filepath: String): Long {

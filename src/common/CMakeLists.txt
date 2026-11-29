@@ -89,6 +89,7 @@ add_library(
     memory_detect.h
     multi_level_page_table.cpp
     multi_level_page_table.h
+    os.h
     overflow.h
     package_policy.cpp
     package_policy.h
@@ -168,23 +169,6 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(common PRIVATE linux/gamemode.cpp linux/gamemode.h)
-endif()
-
-if(ANDROID AND NOT SUYU_ANDROID_LIBRETRO)
-    target_sources(
-        common
-        PUBLIC fs/fs_android.cpp
-        fs/fs_android.h
-        android/android_common.cpp
-        android/android_common.h
-        android/id_cache.cpp
-        android/id_cache.h
-        android/multiplayer/multiplayer.cpp
-        android/multiplayer/multiplayer.h
-        android/applets/software_keyboard.cpp
-        android/applets/software_keyboard.h
-        android/applets/web_browser.cpp
-        android/applets/web_browser.h)
 endif()
 
 if(ARCHITECTURE_x86_64)

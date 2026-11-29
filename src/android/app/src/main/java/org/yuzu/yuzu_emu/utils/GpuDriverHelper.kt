@@ -6,12 +6,12 @@
 
 package org.yuzu.yuzu_emu.utils
 
-import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
-import android.view.Surface
+import android.os.RemoteException
 import java.io.File
 import java.io.IOException
+import org.yuzu.yuzu_emu.Backend
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.features.settings.model.StringSetting
@@ -206,17 +206,34 @@ object GpuDriverHelper {
         return GpuDriverMetadata()
     }
 
-    external fun supportsCustomDriverLoading(): Boolean
+    fun supportsCustomDriverLoading(): Boolean {
+        try {
+            return Backend.stub.GpuDriverHelper_supportsCustomDriverLoading()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
-    external fun getSystemDriverInfo(
-        surface: Surface = Surface(SurfaceTexture(true)),
+    fun getSystemDriverInfo(
         hookLibPath: String = GpuDriverHelper.hookLibPath!!
-    ): Array<String>?
+    ): Array<String>? {
+        try {
+            return Backend.stub.GpuDriverHelper_getSystemDriverInfo(hookLibPath)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return null
+        }
+    }
 
-    external fun getGpuModel(
-        surface: Surface = Surface(SurfaceTexture(true)),
-        hookLibPath: String
-    ): String?
+    fun getGpuModel(hookLibPath: String): String? {
+        try {
+            return Backend.stub.GpuDriverHelper_getGpuModel(hookLibPath)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return null
+        }
+    }
 
     fun isAdrenoGpu(): Boolean {
         return try {

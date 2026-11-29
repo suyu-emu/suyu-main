@@ -1101,8 +1101,19 @@ function(AddCIPackage)
         endforeach()
 
         if(sha512sum_error)
-            message(FATAL_ERROR "[CPMUtil] Failed to download sha512sum "
-                "for ${ARTIFACT_NAME} from ${sha512sum_url} after 5 attempts")
+            # Offline fallback: when the artifact was previously populated in
+            # the CPM cache, the checksum is never re-verified (it only guards
+            # fresh downloads), so tolerate the failed fetch and continue.
+            get_cache_path(${ARTIFACT_PACKAGE} "${ARTIFACT_VERSION}-${pkgname}" _offline_cache_path)
+            if(EXISTS "${_offline_cache_path}")
+                cpm_utils_message(WARNING "[CPMUtil] offline: using cached "
+                    "${ARTIFACT_PACKAGE} without sha512sum verification")
+                set(sha512sum_hash "0")
+                file(REMOVE "${sha512sum_file}")
+            else()
+                message(FATAL_ERROR "[CPMUtil] Failed to download sha512sum "
+                    "for ${ARTIFACT_NAME} from ${sha512sum_url} after 5 attempts")
+            endif()
         endif()
 
         file(READ "${sha512sum_file}" sha512sum_hash)

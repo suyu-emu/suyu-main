@@ -89,3 +89,10 @@ vcpkg_installed/
 
 # Local, machine-specific CMake presets
 CMakeUserPresets.json
+
+# Local Android build logs (dev machine only)
+src/android/build-log.txt
+src/android/build-exit.txt
+src/android/deps-log.txt
+src/android/kotlin-log.txt
+src/android/recomp-compile-cmd.txt
