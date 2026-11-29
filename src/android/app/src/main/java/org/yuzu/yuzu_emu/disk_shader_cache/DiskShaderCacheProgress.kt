@@ -11,7 +11,6 @@ import org.yuzu.yuzu_emu.activities.EmulationActivity
 import org.yuzu.yuzu_emu.model.EmulationViewModel
 import org.yuzu.yuzu_emu.utils.Log
 
-@Keep
 object DiskShaderCacheProgress {
     private lateinit var emulationViewModel: EmulationViewModel
 
@@ -22,7 +21,6 @@ object DiskShaderCacheProgress {
             )[EmulationViewModel::class.java]
     }
 
-    @JvmStatic
     fun loadProgress(stage: Int, progress: Int, max: Int) {
         val emulationActivity = NativeLibrary.sEmulationActivity.get()
         if (emulationActivity == null) {

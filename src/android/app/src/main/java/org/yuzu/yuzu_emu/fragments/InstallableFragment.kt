@@ -39,7 +39,6 @@ import org.yuzu.yuzu_emu.utils.ViewUtils.updateMargins
 import org.yuzu.yuzu_emu.utils.collect
 import java.io.BufferedOutputStream
 import java.io.File
-import java.math.BigInteger
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -212,7 +211,7 @@ class InstallableFragment : Fragment() {
                 fragmentManager = parentFragmentManager,
                 addonViewModel = addonViewModel,
                 documents = documents,
-                programId = addonViewModel.game?.programId
+                programId = addonViewModel.game?.programId?.toString()
             )
         }
 
@@ -267,7 +266,7 @@ class InstallableFragment : Fragment() {
                         for (file in files) {
                             if (file.isDirectory) {
                                 val baseSaveDir =
-                                    NativeLibrary.getSavePath(BigInteger(file.name, 16).toString())
+                                    NativeLibrary.getSavePath(file.name.toULong(16).toString())
                                 if (baseSaveDir.isEmpty()) {
                                     failedImports++
                                     continue

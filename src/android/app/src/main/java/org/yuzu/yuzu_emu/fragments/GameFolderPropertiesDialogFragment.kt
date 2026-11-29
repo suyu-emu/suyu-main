@@ -19,7 +19,6 @@ import org.yuzu.yuzu_emu.model.DirectoryType
 import org.yuzu.yuzu_emu.model.GameDir
 import org.yuzu.yuzu_emu.model.GamesViewModel
 import org.yuzu.yuzu_emu.utils.NativeConfig
-import org.yuzu.yuzu_emu.utils.SerializableHelper.parcelable
 
 class GameFolderPropertiesDialogFragment : DialogFragment() {
     private val gamesViewModel: GamesViewModel by activityViewModels()
@@ -28,7 +27,13 @@ class GameFolderPropertiesDialogFragment : DialogFragment() {
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val binding = DialogFolderPropertiesBinding.inflate(layoutInflater)
-        val gameDir = requireArguments().parcelable<GameDir>(GAME_DIR)!!
+        // Protobuf messages are not Parcelable, so the folder travels as
+        // primitives and is rebuilt here.
+        val gameDir = GameDir.newBuilder()
+            .setPath(requireArguments().getString(PATH)!!)
+            .setDeepScan(requireArguments().getBoolean(GAME_DIR_DEEP_SCAN))
+            .setType(DirectoryType.valueOf(requireArguments().getString(TYPE)!!))
+            .build()
 
         // Hide deepScan for external content, do automatically
         if (gameDir.type == DirectoryType.EXTERNAL_CONTENT) {
@@ -51,8 +56,10 @@ class GameFolderPropertiesDialogFragment : DialogFragment() {
                 val folderIndex = gamesViewModel.folders.value.indexOf(gameDir)
                 if (folderIndex != -1) {
                     if (gameDir.type == DirectoryType.GAME) {
-                        gamesViewModel.folders.value[folderIndex].deepScan =
-                            binding.deepScanSwitch.isChecked
+                        gamesViewModel.folders.value[folderIndex] =
+                            gamesViewModel.folders.value[folderIndex].toBuilder()
+                                .setDeepScan(binding.deepScanSwitch.isChecked)
+                                .build()
                     }
                     gamesViewModel.updateGameDirs()
                 }
@@ -74,13 +81,19 @@ class GameFolderPropertiesDialogFragment : DialogFragment() {
     companion object {
         const val TAG = "GameFolderPropertiesDialogFragment"
 
-        private const val GAME_DIR = "GameDir"
+        private const val PATH = "Path"
+
+        private const val TYPE = "Type"
+
+        private const val GAME_DIR_DEEP_SCAN = "GameDirDeepScan"
 
         private const val DEEP_SCAN = "DeepScan"
 
         fun newInstance(gameDir: GameDir): GameFolderPropertiesDialogFragment {
             val args = Bundle()
-            args.putParcelable(GAME_DIR, gameDir)
+            args.putString(PATH, gameDir.path)
+            args.putBoolean(GAME_DIR_DEEP_SCAN, gameDir.deepScan)
+            args.putString(TYPE, gameDir.type.name)
             val fragment = GameFolderPropertiesDialogFragment()
             fragment.arguments = args
             return fragment

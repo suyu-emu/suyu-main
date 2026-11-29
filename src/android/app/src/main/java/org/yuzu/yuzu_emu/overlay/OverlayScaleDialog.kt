@@ -76,7 +76,6 @@ class OverlayScaleDialog(
         }
 
         confirmButton.setOnClickListener {
-            overlayControlData.individualScale = currentScale
             //slider value is already saved on touch dispatch but just to be sure
             onScaleChanged(currentScale)
             dismiss()

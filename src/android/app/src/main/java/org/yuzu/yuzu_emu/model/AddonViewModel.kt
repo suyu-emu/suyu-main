@@ -63,7 +63,7 @@ class AddonViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val patches = withContext(Dispatchers.IO) {
-                    NativeLibrary.getPatchesForFile(currentGame.path, currentGame.programId)
+                    NativeLibrary.getPatchesForFile(currentGame.path, currentGame.programId.toString())
                 } ?: return@launch
 
                 val patchList = patches.toMutableList()
@@ -92,7 +92,7 @@ class AddonViewModel : ViewModel() {
     }
 
     private fun ensureSingleUpdateEnabled(patchList: MutableList<Patch>) {
-        val updates = patchList.filter { PatchType.from(it.type) == PatchType.Update }
+        val updates = patchList.filter { it.type == PatchType.Update }
         if (updates.size <= 1) {
             return
         }
@@ -106,9 +106,10 @@ class AddonViewModel : ViewModel() {
 
             val updateToKeep = nandOrSdmcEnabled ?: enabledUpdates.first()
 
-            for (patch in patchList) {
-                if (PatchType.from(patch.type) == PatchType.Update) {
-                    patch.enabled = (patch === updateToKeep)
+            for (i in patchList.indices) {
+                val patch = patchList[i]
+                if (patch.type == PatchType.Update) {
+                    patchList[i] = patch.toBuilder().setEnabled(patch === updateToKeep).build()
                 }
             }
         }
@@ -134,18 +135,32 @@ class AddonViewModel : ViewModel() {
 
     fun enableOnlyThisUpdate(selectedPatch: Patch) {
         val currentList = _patchList.value
-        for (patch in currentList) {
-            if (PatchType.from(patch.type) == PatchType.Update) {
-                patch.enabled = (patch === selectedPatch)
+        _patchList.value = currentList.map {
+            if (it.type == PatchType.Update) {
+                it.toBuilder().setEnabled(it === selectedPatch).build()
+            } else {
+                it
             }
         }
     }
 
+    fun setAddonEnabled(patch: Patch, enabled: Boolean) {
+        val currentList = _patchList.value
+        val index = currentList.indexOfFirst { it === patch }
+        if (index == -1) {
+            return
+        }
+        _patchList.value = currentList.mapIndexed { i, p ->
+            if (i == index) p.toBuilder().setEnabled(enabled).build() else p
+        }
+    }
+
     fun onDeleteAddon(patch: Patch) {
-        when (PatchType.from(patch.type)) {
-            PatchType.Update -> NativeLibrary.removeUpdate(patch.programId)
-            PatchType.DLC -> NativeLibrary.removeDLC(patch.programId)
-            PatchType.Mod -> NativeLibrary.removeMod(patch.programId, patch.name)
+        when (patch.type) {
+            PatchType.Update -> NativeLibrary.removeUpdate(patch.programId.toString())
+            PatchType.DLC -> NativeLibrary.removeDLC(patch.programId.toString())
+            PatchType.Mod -> NativeLibrary.removeMod(patch.programId.toString(), patch.name)
+            else -> {}
         }
         refreshAddons(force = true)
     }
@@ -165,12 +180,12 @@ class AddonViewModel : ViewModel() {
         }
 
         NativeConfig.setDisabledAddons(
-            currentGame.programId,
+            currentGame.programId.toString(),
             currentList.mapNotNull {
                 if (it.enabled) {
                     null
                 } else {
-                    if (PatchType.from(it.type) == PatchType.Update) {
+                    if (it.type == PatchType.Update) {
                         if (it.name.contains("(NAND)") || it.name.contains("(SDMC)")) {
                             it.name
                         } else if (it.numericVersion != 0L) {

@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.model.Patch
+import org.yuzu.yuzu_emu.model.isRemovable
 import org.yuzu.yuzu_emu.ui.compose.common.SuyuFab
 import org.yuzu.yuzu_emu.ui.compose.common.SuyuIconButton
 import org.yuzu.yuzu_emu.ui.compose.common.SuyuRow

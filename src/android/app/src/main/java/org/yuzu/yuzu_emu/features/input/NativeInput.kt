@@ -1,8 +1,12 @@
+// SPDX-FileCopyrightText: Copyright 2026 suyu Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 package org.yuzu.yuzu_emu.features.input
 
+import android.os.RemoteException
 import org.yuzu.yuzu_emu.features.input.model.NativeButton
 import org.yuzu.yuzu_emu.features.input.model.NativeAnalog
 import org.yuzu.yuzu_emu.features.input.model.InputType
@@ -11,6 +15,7 @@ import org.yuzu.yuzu_emu.features.input.model.NpadStyleIndex
 import org.yuzu.yuzu_emu.utils.NativeConfig
 import org.yuzu.yuzu_emu.utils.ParamPackage
 import android.view.InputDevice
+import org.yuzu.yuzu_emu.Backend
 
 object NativeInput {
     /**
@@ -34,11 +39,20 @@ object NativeInput {
         const val PRESSED = 1
     }
 
+    val controllers = mutableMapOf<String, YuzuInputDevice>()
+
     /**
      * Returns true if pro controller isn't available and handheld is.
      * Intended to check where the input overlay should direct its inputs.
      */
-    external fun isHandheldOnly(): Boolean
+    fun isHandheldOnly(): Boolean {
+        try {
+            return Backend.stub.NativeInput_isHandheldOnly()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Handles button press events for a gamepad.
@@ -47,12 +61,13 @@ object NativeInput {
      * @param buttonId The Android Keycode corresponding to this event.
      * @param action Mask identifying which action is happening (button pressed down, or button released).
      */
-    external fun onGamePadButtonEvent(
-        guid: String,
-        port: Int,
-        buttonId: Int,
-        action: Int
-    )
+    fun onGamePadButtonEvent(guid: String, port: Int, buttonId: Int, action: Int) {
+        try {
+            Backend.stub.NativeInput_onGamePadButtonEvent(guid, port, buttonId, action)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles axis movement events.
@@ -61,7 +76,13 @@ object NativeInput {
      * @param axis The axis ID.
      * @param value Value along the given axis.
      */
-    external fun onGamePadAxisEvent(guid: String, port: Int, axis: Int, value: Float)
+    fun onGamePadAxisEvent(guid: String, port: Int, axis: Int, value: Float) {
+        try {
+            Backend.stub.NativeInput_onGamePadAxisEvent(guid, port, axis, value)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles motion events.
@@ -75,7 +96,7 @@ object NativeInput {
      * @param yAccel The value of the y-axis for the accelerometer.
      * @param zAccel The value of the z-axis for the accelerometer.
      */
-    external fun onGamePadMotionEvent(
+    fun onGamePadMotionEvent(
         guid: String,
         port: Int,
         deltaTimestamp: Long,
@@ -85,18 +106,36 @@ object NativeInput {
         xAccel: Float,
         yAccel: Float,
         zAccel: Float
-    )
+    ) {
+        try {
+            Backend.stub.NativeInput_onGamePadMotionEvent(guid, port, deltaTimestamp, xGyro, yGyro, zGyro, xAccel, yAccel, zAccel)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Signals and load a nfc tag
      * @param data Byte array containing all the data from a nfc tag.
      */
-    external fun onReadNfcTag(data: ByteArray?)
+    fun onReadNfcTag(data: ByteArray) {
+        try {
+            Backend.stub.NativeInput_onReadNfcTag(data)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Removes current loaded nfc tag.
      */
-    external fun onRemoveNfcTag()
+    fun onRemoveNfcTag() {
+        try {
+            Backend.stub.NativeInput_onRemoveNfcTag()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles touch press events.
@@ -104,7 +143,13 @@ object NativeInput {
      * @param xAxis The value of the x-axis on the touchscreen.
      * @param yAxis The value of the y-axis on the touchscreen.
      */
-    external fun onTouchPressed(fingerId: Int, xAxis: Float, yAxis: Float)
+    fun onTouchPressed(fingerId: Int, xAxis: Float, yAxis: Float) {
+        try {
+            Backend.stub.NativeInput_onTouchPressed(fingerId, xAxis, yAxis)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles touch movement.
@@ -112,13 +157,25 @@ object NativeInput {
      * @param xAxis The value of the x-axis on the touchscreen.
      * @param yAxis The value of the y-axis on the touchscreen.
      */
-    external fun onTouchMoved(fingerId: Int, xAxis: Float, yAxis: Float)
+    fun onTouchMoved(fingerId: Int, xAxis: Float, yAxis: Float) {
+        try {
+            Backend.stub.NativeInput_onTouchMoved(fingerId, xAxis, yAxis)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles touch release events.
      * @param fingerId The finger id corresponding to this event
      */
-    external fun onTouchReleased(fingerId: Int)
+    fun onTouchReleased(fingerId: Int) {
+        try {
+            Backend.stub.NativeInput_onTouchReleased(fingerId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Sends a button input to the global virtual controllers.
@@ -129,7 +186,13 @@ object NativeInput {
     fun onOverlayButtonEvent(port: Int, button: NativeButton, action: Int) =
         onOverlayButtonEventImpl(port, button.int, action)
 
-    private external fun onOverlayButtonEventImpl(port: Int, buttonId: Int, action: Int)
+    private fun onOverlayButtonEventImpl(port: Int, buttonId: Int, action: Int) {
+        try {
+            Backend.stub.NativeInput_onOverlayButtonEventImpl(port, buttonId, action)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Sends a joystick input to the global virtual controllers.
@@ -141,12 +204,18 @@ object NativeInput {
     fun onOverlayJoystickEvent(port: Int, stick: NativeAnalog, xAxis: Float, yAxis: Float) =
         onOverlayJoystickEventImpl(port, stick.int, xAxis, yAxis)
 
-    private external fun onOverlayJoystickEventImpl(
-        port: Int,
-        stickId: Int,
-        xAxis: Float,
-        yAxis: Float
-    )
+    private fun onOverlayJoystickEventImpl(port: Int, stickId: Int, xAxis: Float, yAxis: Float) {
+        try {
+            Backend.stub.NativeInput_onOverlayJoystickEventImpl(
+                port,
+                stickId,
+                xAxis,
+                yAxis
+            )
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Handles motion events for the global virtual controllers.
@@ -159,7 +228,7 @@ object NativeInput {
      * @param yAccel The value of the y-axis for the accelerometer.
      * @param zAccel The value of the z-axis for the accelerometer.
      */
-    external fun onDeviceMotionEvent(
+    fun onDeviceMotionEvent(
         port: Int,
         deltaTimestamp: Long,
         xGyro: Float,
@@ -168,40 +237,113 @@ object NativeInput {
         xAccel: Float,
         yAccel: Float,
         zAccel: Float
-    )
+    ) {
+        try {
+            Backend.stub.NativeInput_onDeviceMotionEvent(
+                port,
+                deltaTimestamp,
+                xGyro,
+                yGyro,
+                zGyro,
+                xAccel,
+                yAccel,
+                zAccel
+            )
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Reloads all input devices from the currently loaded Settings::values.players into HID Core
      */
-    external fun reloadInputDevices()
+    fun reloadInputDevices() {
+        try {
+            Backend.stub.NativeInput_reloadInputDevices()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Registers a controller to be used with mapping
      * @param device An [InputDevice] or the input overlay wrapped with [YuzuInputDevice]
      */
-    external fun registerController(device: YuzuInputDevice)
+    fun registerController(device: YuzuInputDevice) {
+        try {
+            controllers.put(device.getGUID(), device)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
+
+    fun getAxesOfController(guid: String): IntArray {
+        return controllers.get(guid)?.getAxes()?:IntArray(0)
+    }
+
+    fun getKeysOfController(guid: String): IntArray {
+        return controllers.get(guid)?.getKeys()?:IntArray(0)
+    }
+
+    fun getPropertyOfControllers(): Array<String> {
+        var index = 0
+        val res = Array(controllers.size * 3) { "" }
+        controllers.forEach { key, value ->
+            res[index++] = value.getName()
+            res[index++] = value.getGUID()
+            res[index++] = value.getPort().toString()
+        }
+        return res
+    }
 
     /**
      * Gets the names of input devices that have been registered with the input subsystem via [registerController]
      */
-    external fun getInputDevices(): Array<String>
+    fun getInputDevices(): Array<String> {
+        try {
+            return Backend.stub.NativeInput_getInputDevices()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return emptyArray<String>()
+        }
+    }
 
     /**
      * Reads all input profiles from disk. Must be called before creating a profile picker.
      */
-    external fun loadInputProfiles()
+    fun loadInputProfiles() {
+        try {
+            Backend.stub.NativeInput_loadInputProfiles()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Gets the names of each available input profile.
      */
-    external fun getInputProfileNames(): Array<String>
+    fun getInputProfileNames(): Array<String> {
+        try {
+            return Backend.stub.NativeInput_getInputProfileNames()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return emptyArray<String>()
+        }
+    }
 
     /**
      * Checks if the user-provided name for an input profile is valid.
      * @param name User-provided name for an input profile.
      * @return Whether [name] is valid or not.
      */
-    external fun isProfileNameValid(name: String): Boolean
+    fun isProfileNameValid(name: String): Boolean {
+        try {
+            return Backend.stub.NativeInput_isProfileNameValid(name)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Creates a new input profile.
@@ -210,7 +352,14 @@ object NativeInput {
      * name to this player's config.
      * @return Whether creating the profile was successful or not.
      */
-    external fun createProfile(name: String, playerIndex: Int): Boolean
+    fun createProfile(name: String, playerIndex: Int): Boolean {
+        try {
+            return Backend.stub.NativeInput_createProfile(name, playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Deletes an input profile.
@@ -219,7 +368,14 @@ object NativeInput {
      * name from this player's config if they have it loaded.
      * @return Whether deleting this profile was successful or not.
      */
-    external fun deleteProfile(name: String, playerIndex: Int): Boolean
+    fun deleteProfile(name: String, playerIndex: Int): Boolean {
+        try {
+            return Backend.stub.NativeInput_deleteProfile(name, playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Loads an input profile.
@@ -227,7 +383,14 @@ object NativeInput {
      * @param playerIndex Index of the player that will have this profile loaded.
      * @return Whether loading this profile was successful or not.
      */
-    external fun loadProfile(name: String, playerIndex: Int): Boolean
+    fun loadProfile(name: String, playerIndex: Int): Boolean {
+        try {
+            return Backend.stub.NativeInput_loadProfile(name, playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Saves an input profile.
@@ -236,34 +399,70 @@ object NativeInput {
      * name to this player's config.
      * @return Whether saving the profile was successful or not.
      */
-    external fun saveProfile(name: String, playerIndex: Int): Boolean
+    fun saveProfile(name: String, playerIndex: Int): Boolean {
+        try {
+            return Backend.stub.NativeInput_saveProfile(name, playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Intended to be used immediately before a call to [NativeConfig.saveControlPlayerValues]
      * Must be used while per-game config is loaded.
      */
-    external fun loadPerGameConfiguration(
+    fun loadPerGameConfiguration(
         playerIndex: Int,
         selectedIndex: Int,
         selectedProfileName: String
-    )
+    ) {
+        try {
+            Backend.stub.NativeInput_loadPerGameConfiguration(
+                playerIndex,
+                selectedIndex,
+                selectedProfileName
+            )
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Tells the input subsystem to start listening for inputs to map.
      * @param type Type of input to map as shown by the int property in each [InputType].
      */
-    external fun beginMapping(type: Int)
+    fun beginMapping(type: Int) {
+        try {
+            Backend.stub.NativeInput_beginMapping(type)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Gets an input's [ParamPackage] as a serialized string. Used for input verification before mapping.
      * Must be run after [beginMapping] and before [stopMapping].
      */
-    external fun getNextInput(): String
+    fun getNextInput(): String {
+        try {
+            return Backend.stub.NativeInput_getNextInput()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return ""
+        }
+    }
 
     /**
      * Tells the input subsystem to stop listening for inputs to map.
      */
-    external fun stopMapping()
+    fun stopMapping() {
+        try {
+            Backend.stub.NativeInput_stopMapping()
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Updates a controller's mappings with auto-mapping params.
@@ -274,16 +473,24 @@ object NativeInput {
      * Intended to be a way to provide a default name for a controller if the "display" param is empty.
      */
     fun updateMappingsWithDefault(
-        playerIndex: Int,
-        deviceParams: ParamPackage,
-        displayName: String
+        playerIndex: Int, deviceParams: ParamPackage, displayName: String
     ) = updateMappingsWithDefaultImpl(playerIndex, deviceParams.serialize(), displayName)
 
-    private external fun updateMappingsWithDefaultImpl(
+    private fun updateMappingsWithDefaultImpl(
         playerIndex: Int,
         deviceParams: String,
         displayName: String
-    )
+    ) {
+        try {
+            Backend.stub.NativeInput_updateMappingsWithDefaultImpl(
+                playerIndex,
+                deviceParams,
+                displayName
+            )
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Gets the params for a specific button.
@@ -294,7 +501,14 @@ object NativeInput {
     fun getButtonParam(playerIndex: Int, button: NativeButton): ParamPackage =
         ParamPackage(getButtonParamImpl(playerIndex, button.int))
 
-    private external fun getButtonParamImpl(playerIndex: Int, buttonId: Int): String
+    private fun getButtonParamImpl(playerIndex: Int, buttonId: Int): String {
+        try {
+            return Backend.stub.NativeInput_getButtonParamImpl(playerIndex, buttonId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return ""
+        }
+    }
 
     /**
      * Sets the params for a specific button.
@@ -305,7 +519,13 @@ object NativeInput {
     fun setButtonParam(playerIndex: Int, button: NativeButton, param: ParamPackage) =
         setButtonParamImpl(playerIndex, button.int, param.serialize())
 
-    private external fun setButtonParamImpl(playerIndex: Int, buttonId: Int, param: String)
+    private fun setButtonParamImpl(playerIndex: Int, buttonId: Int, param: String) {
+        try {
+            Backend.stub.NativeInput_setButtonParamImpl(playerIndex, buttonId, param)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Gets the params for a specific stick.
@@ -316,7 +536,14 @@ object NativeInput {
     fun getStickParam(playerIndex: Int, stick: NativeAnalog): ParamPackage =
         ParamPackage(getStickParamImpl(playerIndex, stick.int))
 
-    private external fun getStickParamImpl(playerIndex: Int, stickId: Int): String
+    private fun getStickParamImpl(playerIndex: Int, stickId: Int): String {
+        try {
+            return Backend.stub.NativeInput_getStickParamImpl(playerIndex, stickId)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return ""
+        }
+    }
 
     /**
      * Sets the params for a specific stick.
@@ -327,7 +554,13 @@ object NativeInput {
     fun setStickParam(playerIndex: Int, stick: NativeAnalog, param: ParamPackage) =
         setStickParamImpl(playerIndex, stick.int, param.serialize())
 
-    private external fun setStickParamImpl(playerIndex: Int, stickId: Int, param: String)
+    private fun setStickParamImpl(playerIndex: Int, stickId: Int, param: String) {
+        try {
+            Backend.stub.NativeInput_setStickParamImpl(playerIndex, stickId, param)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Gets the int representation of a [ButtonName]. Tells you what to show as the mapped input for
@@ -338,7 +571,14 @@ object NativeInput {
     fun getButtonName(param: ParamPackage): ButtonName =
         ButtonName.from(getButtonNameImpl(param.serialize()))
 
-    private external fun getButtonNameImpl(param: String): Int
+    private fun getButtonNameImpl(param: String): Int {
+        try {
+            return Backend.stub.NativeInput_getButtonNameImpl(param)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return 0
+        }
+    }
 
     /**
      * Gets each supported [NpadStyleIndex] for a given player.
@@ -348,7 +588,14 @@ object NativeInput {
     fun getSupportedStyleTags(playerIndex: Int): List<NpadStyleIndex> =
         getSupportedStyleTagsImpl(playerIndex).map { NpadStyleIndex.from(it) }
 
-    private external fun getSupportedStyleTagsImpl(playerIndex: Int): IntArray
+    private fun getSupportedStyleTagsImpl(playerIndex: Int): IntArray {
+        try {
+            return Backend.stub.NativeInput_getSupportedStyleTagsImpl(playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return IntArray(0)
+        }
+    }
 
     /**
      * Gets the [NpadStyleIndex] for a given player.
@@ -358,7 +605,14 @@ object NativeInput {
     fun getStyleIndex(playerIndex: Int): NpadStyleIndex =
         NpadStyleIndex.from(getStyleIndexImpl(playerIndex))
 
-    private external fun getStyleIndexImpl(playerIndex: Int): Int
+    private fun getStyleIndexImpl(playerIndex: Int): Int {
+        try {
+            return Backend.stub.NativeInput_getStyleIndexImpl(playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return 0
+        }
+    }
 
     /**
      * Sets the [NpadStyleIndex] for a given player.
@@ -368,7 +622,13 @@ object NativeInput {
     fun setStyleIndex(playerIndex: Int, style: NpadStyleIndex) =
         setStyleIndexImpl(playerIndex, style.int)
 
-    private external fun setStyleIndexImpl(playerIndex: Int, styleIndex: Int)
+    private fun setStyleIndexImpl(playerIndex: Int, styleIndex: Int) {
+        try {
+            Backend.stub.NativeInput_setStyleIndexImpl(playerIndex, styleIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Checks if a device is a controller.
@@ -377,14 +637,28 @@ object NativeInput {
      */
     fun isController(params: ParamPackage): Boolean = isControllerImpl(params.serialize())
 
-    private external fun isControllerImpl(params: String): Boolean
+    private fun isControllerImpl(params: String): Boolean {
+        try {
+            return Backend.stub.NativeInput_isControllerImpl(params)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Checks if a controller is connected
      * @param playerIndex Index of the player to check.
      * @return Whether the player is connected or not.
      */
-    external fun getIsConnected(playerIndex: Int): Boolean
+    fun getIsConnected(playerIndex: Int): Boolean {
+        try {
+            return Backend.stub.NativeInput_getIsConnected(playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+            return false
+        }
+    }
 
     /**
      * Connects/disconnects a controller and ensures that connection order stays in-tact.
@@ -406,11 +680,23 @@ object NativeInput {
         connectControllersImpl(connectedControllers.toBooleanArray())
     }
 
-    private external fun connectControllersImpl(connected: BooleanArray)
+    private fun connectControllersImpl(connected: BooleanArray) {
+        try {
+            Backend.stub.NativeInput_connectControllersImpl(connected)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 
     /**
      * Resets all of the button and analog mappings for a player.
      * @param playerIndex Index of the player that will have its mappings reset.
      */
-    external fun resetControllerMappings(playerIndex: Int)
+    fun resetControllerMappings(playerIndex: Int) {
+        try {
+            Backend.stub.NativeInput_resetControllerMappings(playerIndex)
+        } catch (e: RemoteException) {
+            Backend.handleException(e)
+        }
+    }
 }

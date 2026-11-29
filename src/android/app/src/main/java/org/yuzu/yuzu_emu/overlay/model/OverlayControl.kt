@@ -186,7 +186,7 @@ enum class OverlayControl(
     }
 
     fun toOverlayControlData(): OverlayControlData =
-        OverlayControlData(
+        OverlayControlData.getDefaultInstance().initialize(
             id,
             defaultVisibility,
             getDefaultPositionForLayout(OverlayLayout.Landscape),

@@ -34,7 +34,10 @@ class AddGameFolderDialogFragment : DialogFragment() {
         return MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.add_game_folder)
             .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
-                val newGameDir = GameDir(folderUriString!!, binding.deepScanSwitch.isChecked)
+                val newGameDir = GameDir.newBuilder()
+                    .setPath(folderUriString!!)
+                    .setDeepScan(binding.deepScanSwitch.isChecked)
+                    .build()
                 val calledFromGameFragment = requireArguments().getBoolean(
                     "calledFromGameFragment",
                     false

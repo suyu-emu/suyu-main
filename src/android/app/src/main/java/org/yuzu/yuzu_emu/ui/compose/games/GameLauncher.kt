@@ -66,7 +66,7 @@ object GameLauncher {
             navigate(HomeNavigationDirections.actionGlobalEmulationActivity(game, true))
         }
 
-        if (NativeLibrary.gameRequiresFirmware(game.programId) && !NativeLibrary.isFirmwareAvailable()) {
+        if (NativeLibrary.gameRequiresFirmware(game.programId.toString()) && !NativeLibrary.isFirmwareAvailable()) {
             MaterialAlertDialogBuilder(activity)
                 .setTitle(R.string.loader_requires_firmware)
                 .setMessage(

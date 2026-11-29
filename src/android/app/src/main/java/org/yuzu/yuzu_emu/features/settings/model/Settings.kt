@@ -3,10 +3,12 @@
 
 package org.yuzu.yuzu_emu.features.settings.model
 
+import androidx.annotation.Keep
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.YuzuApplication
 
 object Settings {
+    @Keep
     enum class MenuTag(val titleId: Int = 0) {
         SECTION_ROOT(R.string.advanced_settings),
         SECTION_SYSTEM(R.string.preferences_system),

@@ -6,27 +6,13 @@
 
 package org.yuzu.yuzu_emu.model
 
-import androidx.annotation.Keep
+typealias Patch = org.yuzu.yuzu_emu.ipc.Patch
 
-@Keep
-data class Patch(
-    var enabled: Boolean,
-    val name: String,
-    val version: String,
-    val type: Int,
-    val programId: String,
-    val titleId: String,
-    val numericVersion: Long = 0,
-    val source: Int = 0
-) {
-    companion object {
-        const val SOURCE_UNKNOWN = 0
-        const val SOURCE_NAND = 1
-        const val SOURCE_SDMC = 2
-        const val SOURCE_EXTERNAL = 3
-        const val SOURCE_PACKED = 4
-    }
+const val PATCH_SOURCE_UNKNOWN = 0
+const val PATCH_SOURCE_NAND = 1
+const val PATCH_SOURCE_SDMC = 2
+const val PATCH_SOURCE_EXTERNAL = 3
+const val PATCH_SOURCE_PACKED = 4
 
-    val isRemovable: Boolean
-        get() = source != SOURCE_EXTERNAL && source != SOURCE_PACKED
-}
+val Patch.isRemovable: Boolean
+    get() = source != PATCH_SOURCE_EXTERNAL && source != PATCH_SOURCE_PACKED

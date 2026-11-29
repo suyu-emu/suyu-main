@@ -28,7 +28,6 @@ import android.util.Rational
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
@@ -43,7 +42,7 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.updateLayoutParams
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -537,7 +536,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                                         if (binding.surfaceEmulation.holder.surface?.isValid == true && !emulationStarted) {
                                             emulationStarted = true
                                             emulationState.newSurface(
-                                                binding.surfaceEmulation.holder.surface
+                                                binding.surfaceEmulation.holder
                                             )
                                         }
                                     }
@@ -721,6 +720,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         onPhysicalControllerStateChanged(InputHandler.androidControllers.isNotEmpty())
 
         binding.surfaceEmulation.holder.addCallback(this)
+        binding.surfaceInputOverlay.containView = binding.surfaceEmulation
         binding.doneControlConfig.setOnClickListener { stopConfiguringControls() }
 
         binding.drawerLayout.addDrawerListener(object : DrawerListener {
@@ -1772,43 +1772,36 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         val b = _binding ?: return
         val verticalAlignment =
             EmulationVerticalAlignment.from(IntSetting.VERTICAL_ALIGNMENT.getInt())
-        val aspectRatio = when (IntSetting.RENDERER_ASPECT_RATIO.getInt()) {
+        val params = b.surfaceEmulation.layoutParams as ConstraintLayout.LayoutParams
+        params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+        params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        params.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+        params.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+        when (IntSetting.RENDERER_ASPECT_RATIO.getInt()) {
             0 -> Rational(16, 9)
             1 -> Rational(4, 3)
             2 -> Rational(21, 9)
             3 -> Rational(16, 10)
             else -> null // Best fit
-        }
-        when (verticalAlignment) {
-            EmulationVerticalAlignment.Top -> {
-                b.surfaceEmulation.setAspectRatio(aspectRatio)
-                val params = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                b.surfaceEmulation.layoutParams = params
-            }
+        }?.run {
+            params.width = 0
+            params.height = 0
+            params.dimensionRatio = "${numerator}:${denominator}"
+            when (verticalAlignment) {
+                EmulationVerticalAlignment.Top -> params.bottomToBottom =
+                    ConstraintLayout.LayoutParams.WRAP_CONTENT
 
-            EmulationVerticalAlignment.Center -> {
-                b.surfaceEmulation.setAspectRatio(null)
-                b.surfaceEmulation.updateLayoutParams {
-                    width = ViewGroup.LayoutParams.MATCH_PARENT
-                    height = ViewGroup.LayoutParams.MATCH_PARENT
-                }
-            }
+                EmulationVerticalAlignment.Bottom -> params.topToTop =
+                    ConstraintLayout.LayoutParams.WRAP_CONTENT
 
-            EmulationVerticalAlignment.Bottom -> {
-                b.surfaceEmulation.setAspectRatio(aspectRatio)
-                val params =
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                b.surfaceEmulation.layoutParams = params
+                else -> {}
             }
+        } ?: {
+            params.width = ConstraintLayout.LayoutParams.MATCH_PARENT
+            params.height = ConstraintLayout.LayoutParams.MATCH_PARENT
+            params.dimensionRatio = ""
         }
+        b.surfaceEmulation.layoutParams = params
         if (this::emulationState.isInitialized) {
             emulationState.updateSurface()
         }
@@ -1869,7 +1862,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     lifecycleScope.launch {
                         driverViewModel.isInteractionAllowed.collect { allowed ->
                             if (allowed && holder.surface.isValid) {
-                                emulationState.newSurface(holder.surface)
+                                emulationState.newSurface(holder)
                             }
                         }
                     }
@@ -1877,11 +1870,11 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 }
             }
 
-            emulationState.newSurface(holder.surface)
+            emulationState.newSurface(holder)
         } else {
             // Surface changed due to rotation/config change
             // Only update surface reference, don't trigger state changes
-            emulationState.updateSurfaceReference(holder.surface)
+            emulationState.updateSurfaceReference(holder)
         }
         updatePausedFrameVisibility()
     }
@@ -2028,9 +2021,14 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                             R.array.gamepadButtons,
                             optionsArray
                         ) { _, indexSelected, isChecked ->
-                            overlayControlData.firstOrNull { data ->
+                            val dataIndex = overlayControlData.indexOfFirst { data ->
                                 OverlayControl.entries[indexSelected].id == data.id
-                            }?.enabled = isChecked
+                            }
+                            if (dataIndex != -1) {
+                                overlayControlData[dataIndex] =
+                                    overlayControlData[dataIndex].toBuilder()
+                                        .setEnabled(isChecked).build()
+                            }
                         }
                         .setPositiveButton(android.R.string.ok) { _, _ ->
                             NativeConfig.setOverlayControlData(overlayControlData)
@@ -2048,7 +2046,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                             overlayControlData.forEachIndexed { i, _ ->
                                 optionsArray[i] = isChecked
                                 dialog.listView.setItemChecked(i, isChecked)
-                                overlayControlData[i].enabled = isChecked
+                                overlayControlData[i] = overlayControlData[i].toBuilder()
+                                    .setEnabled(isChecked).build()
                             }
                         }
                     true
@@ -2218,7 +2217,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         private val emulationCanStart: () -> Boolean
     ) {
         private var state: State
-        private var surface: Surface? = null
+        private var surface: SurfaceHolder? = null
         lateinit var emulationThread: Thread
 
         init {
@@ -2290,7 +2289,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 return
             }
             val currentSurface = surface
-            if (currentSurface == null || !currentSurface.isValid) {
+            if (currentSurface?.surface?.isValid != true) {
                 Log.debug("[EmulationFragment] Resume requested with invalid surface.")
                 return
             }
@@ -2305,16 +2304,13 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         @Synchronized
         fun changeProgram(programIndex: Int) {
             emulationThread.join()
-            emulationThread = Thread({
-                Log.debug("[EmulationFragment] Starting emulation thread.")
-                NativeLibrary.run(gamePath, programIndex, false)
-            }, "NativeEmulation")
-            emulationThread.start()
+            Log.debug("[EmulationFragment] Starting emulation thread.")
+            emulationThread = NativeLibrary.run(gamePath, programIndex, false)
         }
 
         // Surface callbacks
         @Synchronized
-        fun newSurface(surface: Surface?) {
+        fun newSurface(surface: SurfaceHolder?) {
             this.surface = surface
             if (this.surface != null) {
                 runWithValidSurface()
@@ -2329,7 +2325,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         }
 
         @Synchronized
-        fun updateSurfaceReference(surface: Surface?) {
+        fun updateSurfaceReference(surface: SurfaceHolder?) {
             this.surface = surface
             if (this.surface != null && state == State.RUNNING) {
                 NativeLibrary.surfaceChanged(this.surface)
@@ -2364,7 +2360,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 return
             }
             val currentSurface = surface
-            if (currentSurface == null || !currentSurface.isValid) {
+            if (currentSurface?.surface?.isValid != true) {
                 Log.debug("[EmulationFragment] runWithValidSurface called with invalid surface.")
                 return
             }
@@ -2372,11 +2368,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             when (state) {
                 State.STOPPED -> {
                     NativeLibrary.surfaceChanged(currentSurface)
-                    emulationThread = Thread({
-                        Log.debug("[EmulationFragment] Starting emulation thread.")
-                        NativeLibrary.run(gamePath, programIndex, true)
-                    }, "NativeEmulation")
-                    emulationThread.start()
+                    Log.debug("[EmulationFragment] Starting emulation thread.")
+                    emulationThread = NativeLibrary.run(gamePath, programIndex, true)
                     state = State.RUNNING
                 }
 

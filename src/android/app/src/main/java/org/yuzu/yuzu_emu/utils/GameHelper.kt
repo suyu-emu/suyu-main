@@ -37,7 +37,7 @@ object GameHelper {
         val gameDirs = mutableListOf<GameDir>()
         val oldGamesDir = preferences.getString(KEY_OLD_GAME_PATH, "") ?: ""
         if (oldGamesDir.isNotEmpty()) {
-            gameDirs.add(GameDir(oldGamesDir, true))
+            gameDirs.add(GameDir.newBuilder().setPath(oldGamesDir).setDeepScan(true).build())
             preferences.edit() { remove(KEY_OLD_GAME_PATH) }
         }
         gameDirs.addAll(NativeConfig.getGameDirs())
@@ -56,7 +56,7 @@ object GameHelper {
 
         val badDirs = mutableListOf<Int>()
         gameDirs.forEachIndexed { index: Int, gameDir: GameDir ->
-            val gameDirUri = gameDir.uriString.toUri()
+            val gameDirUri = gameDir.path.toUri()
             val isValid = FileUtil.isTreeUriValid(gameDirUri)
             if (isValid) {
                 val scanDepth = if (gameDir.deepScan) 3 else 1
@@ -267,7 +267,7 @@ object GameHelper {
         val newGame = Game(
             name,
             filePath,
-            programId,
+            programId.toLongOrNull() ?: 0L,
             GameMetadata.getDeveloper(filePath),
             GameMetadata.getVersion(filePath, false),
             GameMetadata.getIsHomebrew(filePath)
