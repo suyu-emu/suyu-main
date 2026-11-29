@@ -15,6 +15,8 @@ tasks.register("clean").configure {
 buildscript {
     val agp_version by extra("8.9.1")
     repositories {
+        maven("https://maven.aliyun.com/repository/google")
+        maven("https://maven.aliyun.com/repository/central")
         google()
     }
     dependencies {
