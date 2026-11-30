@@ -4,7 +4,7 @@
 #include <map>
 #include <thread>
 
-#include "../frontend_client.h"
+#include "frontend_client.h"
 #include "software_keyboard.h"
 #include "common/logging/log.h"
 #include "common/string_util.h"
