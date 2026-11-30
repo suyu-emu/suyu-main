@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Single source of truth for the multiprocess Android IPC layer.
-// Edit methods/messages here, then regenerate all bindings with:
-//   python scripts/protogen.py
-// The build itself consumes this file directly: Gradle runs protoc for the
-// Java lite classes (generateProto task) and CMake runs protoc for the C++
-// bindings (suyu_ipc.pb.cc).
+// Edit methods/messages here; the build regenerates every binding from this
+// file (Gradle protoc Java lite + buildSrc ProtoGen for Kotlin/C++, CMake
+// protoc for suyu_ipc.pb.cc). Generated files are build artifacts.
 
 syntax = "proto3";
 

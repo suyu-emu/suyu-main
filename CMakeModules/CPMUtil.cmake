@@ -1109,16 +1109,15 @@ function(AddCIPackage)
                 cpm_utils_message(WARNING "[CPMUtil] offline: using cached "
                     "${ARTIFACT_PACKAGE} without sha512sum verification")
                 set(sha512sum_hash "0")
-                file(REMOVE "${sha512sum_file}")
             else()
                 message(FATAL_ERROR "[CPMUtil] Failed to download sha512sum "
                     "for ${ARTIFACT_NAME} from ${sha512sum_url} after 5 attempts")
             endif()
+        else()
+            file(READ "${sha512sum_file}" sha512sum_hash)
+            string(STRIP "${sha512sum_hash}" sha512sum_hash)
+            file(REMOVE "${sha512sum_file}")
         endif()
-
-        file(READ "${sha512sum_file}" sha512sum_hash)
-        string(STRIP "${sha512sum_hash}" sha512sum_hash)
-        file(REMOVE "${sha512sum_file}")
 
         AddPackage(
             NAME ${ARTIFACT_PACKAGE}
