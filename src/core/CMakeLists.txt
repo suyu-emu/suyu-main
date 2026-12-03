@@ -41,8 +41,6 @@ add_library(core STATIC
     recompiler/npdm_info.h
     core.cpp
     core.h
-    libretro_wrapper.cpp
-    libretro_wrapper.h
     game_settings.cpp
     game_settings.h
     core_timing.cpp
@@ -1216,11 +1214,6 @@ endif()
 
 if (WIN32)
     target_compile_definitions(core PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-
-    if(TARGET iw)
-        target_link_libraries(core PRIVATE iw)
-        message(STATUS "Linking 'core' with iw on Linux.")
-    endif()
 endif()
 
 if (MSVC)
@@ -1244,7 +1237,7 @@ else()
 endif()
 
 target_include_directories(core PRIVATE ${OPUS_INCLUDE_DIRS})
-target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz nintendo_library)
+target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz)
 
 if (BOOST_NO_HEADERS)
     target_link_libraries(core PUBLIC Boost::container Boost::heap Boost::asio Boost::crc)
