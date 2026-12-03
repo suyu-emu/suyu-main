@@ -1,5 +1,7 @@
 name: Auto Merge PRs
 
+# Auto-merges PRs that pass all checks, are not drafts, and do not carry the
+# "do-not-merge" label. Triggered by PR events and by check/status completions.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -40,6 +42,17 @@ jobs:
 
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
             if (pr.draft) { core.info('PR #' + prNumber + ' is a draft, skipping.'); return; }
+
+            const labels = (pr.labels || []).map(l => (typeof l === 'string' ? l : l.name).toLowerCase());
+            if (labels.includes('do-not-merge') || labels.includes('no-automerge')) {
+              core.info('PR #' + prNumber + ' is marked do-not-merge, skipping.');
+              return;
+            }
+            if ((pr.title || '').toLowerCase().includes('monthly drippu backport')) {
+              core.info('PR #' + prNumber + ' is the monthly backport, skipping.');
+              return;
+            }
+
             if (pr.mergeable !== true || pr.mergeable_state !== 'clean') { core.info('PR #' + prNumber + ' is not mergeable.'); return; }
 
             const { data: checks } = await github.rest.checks.listForRef({ owner, repo, ref: pr.head.sha, per_page: 100 });
