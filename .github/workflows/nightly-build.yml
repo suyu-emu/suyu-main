@@ -1,5 +1,8 @@
 name: Nightly Build
 
+# Automatically builds all desktop platforms every night and publishes to a
+# single rolling "nightly" prerelease. Uses the same proven configure flags
+# as the release workflow. Manual runs are always supported.
 on:
   schedule:
     - cron: '0 0 * * *'
@@ -8,42 +11,142 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nightly-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    name: Build Nightly
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  build-linux:
+    name: Linux x86_64 Nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build qt6-base-dev libqt6svg6-dev qt6-tools-dev libqt6tools2-dev libssl-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libgl1-mesa-dev libxkbcommon-x11-dev libudev-dev libusb-1.0-0-dev libfuse3-dev zlib1g-dev
+      - name: Install CMake 3.31
+        run: |
+          V=3.31.6
+          curl -fsSL -o /tmp/cmake.tar.gz "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-x86_64.tar.gz"
+          sudo mkdir -p /opt/cmake
+          sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON -Dfmt_FORCE_BUNDLED=ON
       - name: Build
-        run: cmake --build build --config Release
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        run: cmake --build build --target suyu suyu-cmd --parallel 2
+      - name: Package
+        run: |
+          mkdir -p _pkg
+          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          python3 tools/package_policy/third_party_notices.py --package-dir _pkg
+          tar -czf suyu-nightly-linux-x86_64.tar.gz -C _pkg .
+      - uses: actions/upload-artifact@v4
         with:
-          name: suyu-nightly-${{ matrix.os }}
-          path: build/bin/
+          name: nightly-linux
+          path: suyu-nightly-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x86_64 Nightly
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-toolchain
+            ninja
+            git
+      - name: Install dependencies
+        shell: msys2 {0}
+        run: |
+          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
+          pacman -S --noconfirm mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-SDL3
+      - name: Configure and build (MSVC)
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF
+          cmake --build build --target suyu suyu-cmd --parallel 4
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force _pkg | Out-Null
+          Get-ChildItem build -Recurse -File -Filter 'suyu*.exe' | Copy-Item -Destination _pkg\
+          python tools/package_policy/third_party_notices.py --package-dir _pkg
+          Compress-Archive -Path _pkg\* -DestinationPath 'suyu-nightly-windows-x86_64.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-windows
+          path: suyu-nightly-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS ARM64 Nightly
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install deps
+        run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
+      - name: Configure
+        run: |
+          cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+      - name: Build
+        run: cmake --build build --target suyu suyu-cmd
+      - name: Package
+        run: |
+          mkdir -p _pkg
+          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          python3 tools/package_policy/third_party_notices.py --package-dir _pkg
+          (cd _pkg && zip -qry ../suyu-nightly-macos-arm64.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-macos
+          path: suyu-nightly-macos-arm64.zip
+          if-no-files-found: error
 
   publish:
-    name: Publish Nightly Release
-    needs: build
+    name: Publish Nightly
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4
-      - name: Create/Update Nightly Release
-        uses: softprops/action-gh-release@v2
         with:
-          tag_name: nightly
-          name: Nightly Build
-          body: Automated nightly build
-          files: suyu-nightly-*/**/*
-          prerelease: true
+          path: artifacts
+      - name: Prepare release
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} out/ \;
+          ls -la out
+      - name: Publish rolling nightly release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view nightly --repo "${{ github.repository }}" >/dev/null 2>&1 && EXISTS=1 || EXISTS=0
+          if [ "$EXISTS" -eq 1 ]; then
+            gh release upload nightly out/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create nightly out/* --prerelease --title "Nightly Build" --notes "Automated nightly build from the latest commit." --repo "${{ github.repository }}"
+          fi
