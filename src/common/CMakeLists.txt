@@ -109,6 +109,17 @@ add_library(
     scm_rev.h
     scope_exit.h
     scratch_buffer.h
+    nextendo_account.cpp
+    nextendo_account.h
+    nextendo_avatar.cpp
+    nextendo_avatar.h
+    nextendo_compatible_titles.h
+    nextendo_friends.cpp
+    nextendo_friends.h
+    nextendo_nat.cpp
+    nextendo_nat.h
+    nextendo_outgoing_requests.cpp
+    nextendo_outgoing_requests.h
     settings.cpp
     settings.h
     settings_common.cpp
