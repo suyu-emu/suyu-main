@@ -22,7 +22,6 @@
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
-#include "video_core/renderer_vulkan/vk_pipeline_timing.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_stall_probe.h"
@@ -278,19 +277,14 @@ GraphicsPipeline::GraphicsPipeline(
         num_textures += Shader::NumDescriptors(info->texture_descriptors);
         num_image_elements += Shader::NumDescriptors(info->texture_descriptors);
         num_image_elements += Shader::NumDescriptors(info->image_descriptors);
-        for (const auto& desc : info->texture_descriptors) {
-            uses_attribute_handle |= desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX;
-        }
         num_descriptor_entries += NumDescriptorEntries(*info);
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
-    for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {
-        if (stage_infos[NUM_STAGES - 1].stores_frag_color[index]) {
-            fragment_color_outputs |= 1u << index;
-        }
-    }
     auto func{[this, shader_notify, &render_pass_cache, &descriptor_pool, pipeline_statistics] {
-        const bool time_pipeline = PipelineTimingEnabled(key.Hash());
+        static const bool time_pipeline = [] {
+            const char* value = std::getenv("SUYU_VK_PIPELINE_TIMING");
+            return value && *value && *value != '0';
+        }();
         const auto setup_start = time_pipeline ? std::chrono::steady_clock::now()
                                                : std::chrono::steady_clock::time_point{};
         // Publish the build result on every exit path. Anything that escapes
@@ -312,9 +306,7 @@ GraphicsPipeline::GraphicsPipeline(
         try {
             DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
             uses_push_descriptor = builder.CanUsePushDescriptor();
-            if (device.IsGraphicsPipelineLibrarySupported()) {
-                layout_signature = builder.LayoutSignature(uses_push_descriptor);
-            }
+            layout_signature = builder.LayoutSignature(uses_push_descriptor);
             descriptor_set_layout = builder.CreateDescriptorSetLayout(uses_push_descriptor);
 
             if (!uses_push_descriptor) {
@@ -388,9 +380,6 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         const auto read_handle{[&](const auto& desc, u32 index) {
-            if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
-                return TexturePair(attribute_handle, via_header_index);
-            }
             ASSERT(cbufs[desc.cbuf_index].enabled);
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
@@ -569,37 +558,28 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         buffer_cache.any_buffer_uploaded = false;
     }
     texture_cache.UpdateRenderTargets(false);
-    texture_cache.CheckFeedbackLoop(
-        std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
-        device.NeedsFeedbackLoopLayout());
+    texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
+                                                                                 views.size()});
     return ConfigureDraw(rescaling, render_area);
 }
 
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                      const RenderAreaPushConstant& render_area) {
-    if (device.NeedsFeedbackLoopLayout()) {
-        // The driver leaves a color buffer the fragment shader has no output for as it is
-        const u32 written_targets = texture_cache.WrittenColorTargets() & fragment_color_outputs;
-        texture_cache.NoteFeedbackLoops(written_targets);
-        scheduler.RequestRenderpass(texture_cache.GetFramebuffer(),
-                                    texture_cache.SampledColorTargets(), written_targets);
-    } else {
-        scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
-    }
-    if (!is_built.load(std::memory_order::acquire)) {
+    scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    if (!is_built.load(std::memory_order::relaxed)) {
         // Wait here rather than from a recorded command. The recorded wait ran
         // on the scheduler thread after this draw had already been queued, so
         // it could never decline to draw when the build failed.
         StallProbe::Accum build_probe{StallProbe::build_wait_ns,
                                            &StallProbe::build_wait_count};
         std::unique_lock lock{build_mutex};
-        build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::acquire); });
+        build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
     }
     if (build_failed.load(std::memory_order::relaxed)) {
         // No pipeline to bind. Drop the draw instead of binding a null handle.
         return false;
     }
-    if (!pipeline && pipeline_libraries[0]) {
+    if (!pipeline) {
         std::scoped_lock lock{build_mutex};
         if (build_failed.load(std::memory_order_relaxed)) {
             return false;
@@ -615,11 +595,6 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                 return false;
             }
         }
-    }
-    if (!pipeline) {
-        LOG_ERROR(Render_Vulkan, "Pipeline {:016x} has no executable pipeline", key.Hash());
-        build_failed.store(true, std::memory_order_relaxed);
-        return false;
     }
     if (pipeline_libraries[0] &&
         !optimization_queued.exchange(true, std::memory_order_relaxed)) {
@@ -738,26 +713,10 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
             if (!attribute.enabled || !stage_infos[0].loads.Generic(index)) {
                 continue;
             }
-            VkFormat vertex_format =
-                MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size());
-            const u32 stride = key.state.vertex_strides[attribute.buffer];
-            // MoltenVK translates attributes crossing a stride into another binding,
-            // which misreads packed RGBA8 weights on Apple M5. If W is unused,
-            // RGB8 preserves XYZ within the original vertex record. Static stride
-            // mode also keeps this format decision in the pipeline cache key.
-            if (device.IsMoltenVK() && !key.state.extended_dynamic_state &&
-                vertex_format == VK_FORMAT_R8G8B8A8_UNORM && stride != 0 &&
-                u64{attribute.offset.Value()} + 3 <= stride &&
-                u64{attribute.offset.Value()} + 4 > stride &&
-                !stage_infos[0].loads.Generic(index, 3) &&
-                device.IsFormatSupported(VK_FORMAT_R8G8B8_UNORM,
-                                         VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT, FormatType::Buffer)) {
-                vertex_format = VK_FORMAT_R8G8B8_UNORM;
-            }
             vertex_attributes.push_back({
                 .location = static_cast<u32>(index),
                 .binding = attribute.buffer,
-                .format = vertex_format,
+                .format = MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size()),
                 .offset = attribute.offset,
             });
         }
@@ -1110,11 +1069,12 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     }
 
-    const bool time_pipeline = PipelineTimingEnabled(key.Hash());
-    const bool probe_pipeline = StallProbe::Enabled();
-    const auto driver_start = (time_pipeline || probe_pipeline)
-                                  ? std::chrono::steady_clock::now()
-                                  : std::chrono::steady_clock::time_point{};
+    static const bool time_pipeline = [] {
+        const char* value = std::getenv("SUYU_VK_PIPELINE_TIMING");
+        return value && *value && *value != '0';
+    }();
+    const auto driver_start = time_pipeline ? std::chrono::steady_clock::now()
+                                            : std::chrono::steady_clock::time_point{};
     const VkGraphicsPipelineCreateInfo pipeline_ci{
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = nullptr,
@@ -1137,11 +1097,8 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         .basePipelineIndex = 0,
     };
     bool gpl_precompiled{};
-    // EDS2 ignores the static rasterizer-discard value, which is zero in the key.
-    // Such pipelines still need the fragment shader and output library parts.
-    const bool may_rasterize = key.state.extended_dynamic_state_2 || dynamic.rasterize_enable != 0;
     if (device.IsGraphicsPipelineLibrarySupported() && !key.state.xfb_enabled &&
-        may_rasterize && spv_modules[NUM_STAGES - 1]) {
+        dynamic.rasterize_enable != 0 && spv_modules[NUM_STAGES - 1]) {
         try {
             std::array<std::shared_ptr<vk::Pipeline>, 4> libraries;
             std::array<VkPipeline, 4> handles{};
@@ -1178,73 +1135,13 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                 if (index == 0) {
                     cache_key.pipeline.unique_hashes = {};
                     cache_key.pipeline.unique_hashes[0] = code_hashes[0];
-                    cache_key.variant = static_cast<u32>(has_tess_stages);
-                    auto& state = cache_key.pipeline.state;
-                    // Vertex input consumes only the vertex layout and input assembly state.
-                    // Keep the dynamic flags used by FixedPipelineState::Size().
-                    constexpr u32 input_bits = (1U << 0) | (1U << 1) | (1U << 3) |
-                                               (1U << 5) | (0xFU << 24);
-                    state.raw1 &= input_bits;
-                    state.raw2 = 0;
-                    state.color_formats.fill(0);
-                    state.alpha_test_ref = 0;
-                    state.point_size = 0;
-                    state.viewport_swizzles.fill(0);
-                    state.attribute_types = 0;
-                    state.dynamic_state.raw1 &= 1U << 3; // static primitive restart
-                    state.dynamic_state.raw2 = 0;
-                    for (auto& attachment : state.attachments) {
-                        attachment.raw = 0;
-                    }
-                    if (state.dynamic_vertex_input) {
-                        for (auto& attribute : state.attributes) {
-                            attribute.raw = 0;
-                        }
-                        state.binding_divisors.fill(0);
-                        state.vertex_strides.fill(0);
-                    }
                 } else if (index == 1 || index == 2) {
                     cache_key.layout_signature = layout_signature;
                     cache_key.pipeline.unique_hashes = {};
                     std::ranges::copy(code_hashes,
                                       cache_key.pipeline.unique_hashes.begin());
-                    auto& state = cache_key.pipeline.state;
-                    // Shader libraries do not consume vertex-input or color-blend state.
-                    // The emitted code hashes retain any shader specialization caused by them.
-                    state.attribute_types = 0;
-                    state.alpha_test_ref = 0;
-                    state.point_size = 0;
-                    state.binding_divisors.fill(0);
-                    state.vertex_strides.fill(0);
-                    for (auto& attribute : state.attributes) {
-                        attribute.raw = 0;
-                    }
-                    for (auto& attachment : state.attachments) {
+                    for (auto& attachment : cache_key.pipeline.state.attachments) {
                         attachment.raw = 0;
-                    }
-                    if (index == 1) {
-                        // Pre-rasterization consumes viewport, rasterization and tessellation
-                        // state, plus render-pass compatibility, but not depth/stencil state.
-                        constexpr u32 depth_render_pass = (1U << 5) | (0x1FU << 6);
-                        constexpr u32 pre_raster = (1U << 11) | (7U << 12);
-                        state.raw2 &= depth_render_pass | pre_raster;
-                        state.dynamic_state.raw2 &= 1U << 28; // static front face
-                        state.depth_bounds_min = 0;
-                        state.depth_bounds_max = 0;
-                    } else {
-                        // The fragment library consumes multisample and depth/stencil state.
-                        // Its render pass still depends on formats, depth format and MSAA.
-                        constexpr u32 pre_raster_bits = (1U << 7) | (0xFFFU << 8) |
-                                                       (0xFU << 24);
-                        constexpr u32 fragment_bits = (1U << 5) | (0x1FU << 6) |
-                                                      (3U << 15);
-                        state.raw1 &= ~pre_raster_bits;
-                        state.raw2 &= fragment_bits;
-                        state.viewport_swizzles.fill(0);
-                        state.dynamic_state.raw1 = 0;
-                        state.dynamic_state.raw2 &= ~(1U << 28); // static front face
-                        state.line_stipple_factor = 0;
-                        state.line_stipple_pattern = 0;
                     }
                     cache_key.variant = static_cast<u32>(fragment_has_color0_output) |
                                         (Settings::values.sample_shading.GetValue() << 1);
@@ -1252,9 +1149,6 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                     cache_key.pipeline.unique_hashes = {};
                     cache_key.variant = static_cast<u32>(fragment_has_color0_output) |
                                         (Settings::values.sample_shading.GetValue() << 1);
-                    // Keep the full fixed state for fragment-output library reuse. Reducing
-                    // it to blend/render-pass state corrupts rendering on NVIDIA (580.159.03).
-                    // The other three library parts still use their narrower state keys.
                 }
                 const auto part_start = time_pipeline ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
@@ -1290,16 +1184,15 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                     .renderPass = render_pass,
                     .subpass = 0,
                 };
-                const auto link_start = std::chrono::steady_clock::now();
+                const auto link_start = time_pipeline ? std::chrono::steady_clock::now()
+                                                      : std::chrono::steady_clock::time_point{};
                 pipeline = device.GetLogical().CreateGraphicsPipeline(link_ci, *pipeline_cache);
                 if (!pipeline) {
                     throw std::runtime_error("driver returned a null fast-linked pipeline");
                 }
-                const auto link_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - link_start).count();
-                library_cache.RecordLink(false, static_cast<u64>(link_ns));
                 if (time_pipeline) {
-                    const auto link_ms = static_cast<double>(link_ns) * 1.0e-6;
+                    const auto link_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - link_start).count();
                     LOG_INFO(Render_Vulkan, "Pipeline {:016x} GPL fast link {:.2f} ms",
                              key.Hash(), link_ms);
                 }
@@ -1316,13 +1209,6 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
     }
     if (!pipeline && !gpl_precompiled) {
         pipeline = device.GetLogical().CreateGraphicsPipeline(pipeline_ci, *pipeline_cache);
-    }
-    if (probe_pipeline) {
-        const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - driver_start).count();
-        StallProbe::pipeline_build_ns.fetch_add(static_cast<u64>(nanoseconds),
-                                                std::memory_order_relaxed);
-        StallProbe::pipeline_build_count.fetch_add(1, std::memory_order_relaxed);
     }
     if (time_pipeline) {
         const auto driver_ms = std::chrono::duration<double, std::milli>(
@@ -1369,12 +1255,11 @@ void GraphicsPipeline::OptimizePipeline() {
         if (!optimized_pipeline) {
             throw std::runtime_error("driver returned a null optimized pipeline");
         }
-        const auto link_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        library_cache.RecordLink(true, static_cast<u64>(link_ns));
         optimized_ready.store(true, std::memory_order_release);
-        if (PipelineTimingEnabled(key.Hash())) {
-            const auto elapsed = static_cast<double>(link_ns) * 1.0e-6;
+        const char* timing = std::getenv("SUYU_VK_PIPELINE_TIMING");
+        if (timing && *timing && *timing != '0') {
+            const auto elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
             LOG_INFO(Render_Vulkan, "Pipeline {:016x} GPL optimized link {:.2f} ms",
                      key.Hash(), elapsed);
         }

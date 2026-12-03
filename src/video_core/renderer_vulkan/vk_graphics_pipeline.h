@@ -77,22 +77,12 @@ struct GraphicsPipelineLibraryKey {
 
 class GraphicsPipelineLibraryCache {
 public:
-    struct Stats {
-        std::array<u64, 4> hits{};
-        std::array<u64, 4> compile_attempts{};
-        std::array<u64, 4> unique{};
-        std::array<u64, 2> link_count{};
-        std::array<u64, 2> link_total_ns{};
-        std::array<u64, 2> link_max_ns{};
-    };
-
     template <typename Create>
     std::shared_ptr<vk::Pipeline> GetOrCreate(const GraphicsPipelineLibraryKey& key,
                                               Create&& create, bool* cache_hit = nullptr) {
         {
             std::scoped_lock lock{mutex};
             if (const auto it = libraries.find(key); it != libraries.end()) {
-                hits[key.part].fetch_add(1, std::memory_order_relaxed);
                 if (cache_hit) {
                     *cache_hit = true;
                 }
@@ -100,7 +90,6 @@ public:
             }
         }
         // Compile outside the lock so unrelated boot-time shader workers can proceed.
-        compile_attempts[key.part].fetch_add(1, std::memory_order_relaxed);
         auto library = std::make_shared<vk::Pipeline>(create());
         if (!static_cast<bool>(*library)) {
             return library;
@@ -113,36 +102,6 @@ public:
         return it->second;
     }
 
-    void RecordLink(bool optimized, u64 elapsed_ns) {
-        const size_t index = optimized ? 1 : 0;
-        link_count[index].fetch_add(1, std::memory_order_relaxed);
-        link_total_ns[index].fetch_add(elapsed_ns, std::memory_order_relaxed);
-        auto previous = link_max_ns[index].load(std::memory_order_relaxed);
-        while (previous < elapsed_ns &&
-               !link_max_ns[index].compare_exchange_weak(previous, elapsed_ns,
-                                                           std::memory_order_relaxed)) {
-        }
-    }
-
-    Stats GetStats() {
-        std::scoped_lock lock{mutex};
-        Stats stats;
-        for (size_t part = 0; part < stats.hits.size(); ++part) {
-            stats.hits[part] = hits[part].load(std::memory_order_relaxed);
-            stats.compile_attempts[part] =
-                compile_attempts[part].load(std::memory_order_relaxed);
-        }
-        for (const auto& entry : libraries) {
-            ++stats.unique[entry.first.part];
-        }
-        for (size_t index = 0; index < stats.link_count.size(); ++index) {
-            stats.link_count[index] = link_count[index].load(std::memory_order_relaxed);
-            stats.link_total_ns[index] = link_total_ns[index].load(std::memory_order_relaxed);
-            stats.link_max_ns[index] = link_max_ns[index].load(std::memory_order_relaxed);
-        }
-        return stats;
-    }
-
 private:
     struct Hash {
         size_t operator()(const GraphicsPipelineLibraryKey& key) const noexcept {
@@ -153,11 +112,6 @@ private:
     };
     std::mutex mutex;
     std::unordered_map<GraphicsPipelineLibraryKey, std::shared_ptr<vk::Pipeline>, Hash> libraries;
-    std::array<std::atomic<u64>, 4> hits{};
-    std::array<std::atomic<u64>, 4> compile_attempts{};
-    std::array<std::atomic<u64>, 2> link_count{};
-    std::array<std::atomic<u64>, 2> link_total_ns{};
-    std::array<std::atomic<u64>, 2> link_max_ns{};
 };
 
 class Device;
@@ -207,16 +161,6 @@ public:
         return configure_func(this, is_indexed);
     }
 
-    /// True when a shader samples a texture whose handle arrives as a vertex attribute.
-    [[nodiscard]] bool UsesAttributeHandle() const noexcept {
-        return uses_attribute_handle;
-    }
-
-    /// Handle bound to those textures by the next Configure.
-    void SetAttributeHandle(u32 handle) noexcept {
-        attribute_handle = handle;
-    }
-
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {
             return this;
@@ -227,16 +171,12 @@ public:
     }
 
     [[nodiscard]] bool IsBuilt() const noexcept {
-        return is_built.load(std::memory_order::acquire);
+        return is_built.load(std::memory_order::relaxed);
     }
 
     template <typename Spec>
     static auto MakeConfigureSpecFunc() {
         return [](GraphicsPipeline* pl, bool is_indexed) { return pl->ConfigureImpl<Spec>(is_indexed); };
-    }
-
-    [[nodiscard]] const GraphicsPipelineCacheKey& Key() const noexcept {
-        return key;
     }
 
     void SetEngine(Tegra::Engines::Maxwell3D* maxwell3d_, Tegra::MemoryManager* gpu_memory_) {
@@ -283,11 +223,7 @@ private:
     u32 num_descriptor_entries{};
     size_t num_image_elements{};
     u32 num_textures{};
-    u32 attribute_handle{};
-    bool uses_attribute_handle{};
     bool fragment_has_color0_output{};
-    /// Color targets the fragment shader has an output for, as a mask of their indices
-    u32 fragment_color_outputs{};
     u64 layout_signature{};
     bool precompile_only{};
 
