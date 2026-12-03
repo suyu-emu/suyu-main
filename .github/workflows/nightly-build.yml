@@ -54,7 +54,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build nasm autoconf glslang-tools \
             libboost-dev libboost-regex-dev libboost-filesystem-dev \
-            libboost-context-dev libboost-process-dev \
+            libboost-context-dev \
             libunwind-dev libusb-1.0-0-dev libssl-dev libfuse3-dev zlib1g-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
@@ -252,7 +252,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build nasm autoconf glslang-tools \
             libboost-dev libboost-regex-dev libboost-filesystem-dev \
-            libboost-context-dev libboost-process-dev \
+            libboost-context-dev \
             libusb-1.0-0-dev libssl-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
@@ -272,10 +272,11 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          choco install vulkan-sdk -y --no-progress
+          choco install vulkan-sdk strawberryperl -y --no-progress
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+          "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -329,8 +330,10 @@ jobs:
           usesh: true
           prepare: |
             pkg install -y cmake ninja qt6-base qt6-multimedia openssl pulseaudio \
-              vulkan-headers pkgconf libX11 libXext libXrandr wayland \
-              wayland-protocols libdecor mesa-libs evdev-proto glslang ffmpeg boost-all
+              vulkan-headers pkgconf libX11 libXext libXrandr libXScrnSaver \
+              libXcursor libXi libXfixes libXinerama libXrender libXtst \
+              wayland wayland-protocols libdecor mesa-libs evdev-proto \
+              glslang ffmpeg boost-all
           run: |
             # Repair a known-corrupted forwarding header (no machine-specific paths).
             f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
