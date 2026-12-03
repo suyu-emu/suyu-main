@@ -21,7 +21,6 @@ include(GenerateSCMRev)
 
 add_library(
     common STATIC
-    adaptive_mutex.h
     address_space.cpp
     address_space.h
     algorithm.h
@@ -89,7 +88,6 @@ add_library(
     memory_detect.h
     multi_level_page_table.cpp
     multi_level_page_table.h
-    os.h
     overflow.h
     package_policy.cpp
     package_policy.h
@@ -182,6 +180,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(common PRIVATE linux/gamemode.cpp linux/gamemode.h)
 endif()
 
+if(ANDROID AND NOT SUYU_ANDROID_LIBRETRO)
+    target_sources(
+        common
+        PUBLIC fs/fs_android.cpp
+        fs/fs_android.h
+        android/android_common.cpp
+        android/android_common.h
+        android/id_cache.cpp
+        android/id_cache.h
+        android/multiplayer/multiplayer.cpp
+        android/multiplayer/multiplayer.h
+        android/applets/software_keyboard.cpp
+        android/applets/software_keyboard.h
+        android/applets/web_browser.cpp
+        android/applets/web_browser.h)
+endif()
+
 if(ARCHITECTURE_x86_64)
     target_sources(
         common
@@ -258,6 +273,14 @@ endif()
 if(ANDROID)
     # For ASharedMemory_create
     target_link_libraries(common PRIVATE android)
+endif()
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(nextendo_apple "${PROJECT_SOURCE_DIR}/dist/nxnative/nextendo")
+    target_sources(common PRIVATE "${nextendo_apple}/session.m")
+    set_source_files_properties("${nextendo_apple}/session.m" PROPERTIES COMPILE_OPTIONS "-fobjc-arc" COMPILE_DEFINITIONS DRIPPU_DESKTOP_CRYPTO)
+    target_compile_definitions(common PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:DRIPPU_NEXTENDO_CLIENT_ID=\"${DRIPPU_NEXTENDO_CLIENT_ID}\">")
+    target_link_libraries(common PRIVATE "-framework AppKit" "-framework AuthenticationServices" "-framework Security")
 endif()
 
 create_target_directory_groups(common)
