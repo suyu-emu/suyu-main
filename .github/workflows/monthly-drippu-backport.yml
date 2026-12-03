@@ -46,17 +46,22 @@ jobs:
           # Reset the branch to the current suyu-main default branch each month.
           git checkout -B drippu-backport mk8-recomp
           # Merge the exact drippu commits (preserves drippu history in the branch).
-          git merge --no-ff --no-edit drippu/main || {
-            echo "Merge conflicts detected; taking drippu versions for shared code."
-            git checkout --theirs .
+          # -X theirs auto-resolves content conflicts in favour of drippu's code.
+          git merge --no-ff --no-edit -X theirs drippu/main || {
+            echo "Remaining conflicts; taking drippu versions for conflicted files only."
+            for f in $(git diff --name-only --diff-filter=U); do
+              git checkout --theirs -- "$f" || rm -f "$f"
+            done
             git add -A
           }
           # Ignore drippu-exclusive docs/branding/tooling: restore suyu-main's
           # versions (or remove them) so they never enter the backport PR.
-          git checkout mk8-recomp -- \
+          for p in \
             README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md \
             docs branding .github/ISSUE_TEMPLATE .cursor .qlty \
-            tools/nup 2>/dev/null || true
+            tools/nup PROVENANCE.md; do
+            git checkout mk8-recomp -- "$p" 2>/dev/null || git rm -rf --ignore-unmatch "$p" 2>/dev/null || true
+          done
           git add -A
           git commit --amend --no-edit || echo "Nothing to amend"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
