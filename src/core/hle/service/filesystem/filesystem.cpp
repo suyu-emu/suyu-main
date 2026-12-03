@@ -802,8 +802,19 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
         LOG_DEBUG(Service_FS, "Initializing ExternalContentProvider with {} configured directories",
                   Settings::values.external_content_dirs.size());
 
-        for (const auto& dir_path : Settings::values.external_content_dirs) {
-            if (!dir_path.empty()) {
+        for (const auto& configured_path : Settings::values.external_content_dirs) {
+            if (!configured_path.empty()) {
+                // Relative folders belong to a portable installation; resolve them against the
+                // executable's folder rather than whatever the working directory happens to be.
+                // Portable installations only exist on Windows (GetExeDirectory is Windows-only).
+                std::string dir_path = configured_path;
+#ifdef _WIN32
+                if (!std::filesystem::path{Common::FS::ToU8String(dir_path)}.is_absolute()) {
+                    dir_path = Common::FS::PathToUTF8String(
+                        Common::FS::GetExeDirectory() /
+                        std::filesystem::path{Common::FS::ToU8String(dir_path)});
+                }
+#endif
                 LOG_DEBUG(Service_FS, "Attempting to open directory: {}", dir_path);
                 auto dir = vfs.OpenDirectory(dir_path, FileSys::OpenMode::Read);
                 if (dir != nullptr) {
@@ -830,6 +841,38 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
 void FileSystemController::Reset() {
     std::scoped_lock lk{registration_lock};
     registrations.clear();
+    baked_aoc.clear();
+}
+
+void FileSystemController::RegisterBakedAoc(u64 title_id, FileSys::VirtualFile romfs) {
+    if (title_id == 0 || !romfs) {
+        return;
+    }
+    baked_aoc.insert_or_assign(title_id, std::move(romfs));
+    LOG_INFO(Service_FS, "Registered baked AOC romfs for title_id={:016X}", title_id);
+}
+
+void FileSystemController::ClearBakedAoc() {
+    baked_aoc.clear();
+}
+
+FileSys::VirtualFile FileSystemController::GetBakedAocRomFS(u64 title_id) const {
+    const auto it = baked_aoc.find(title_id);
+    if (it == baked_aoc.end()) {
+        return nullptr;
+    }
+    return it->second;
+}
+
+std::vector<u64> FileSystemController::ListBakedAocTitleIds() const {
+    std::vector<u64> out;
+    out.reserve(baked_aoc.size());
+    for (const auto& [id, file] : baked_aoc) {
+        if (file) {
+            out.push_back(id);
+        }
+    }
+    return out;
 }
 
 void LoopProcess(Core::System& system) {

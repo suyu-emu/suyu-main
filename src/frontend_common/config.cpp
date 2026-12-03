@@ -28,9 +28,10 @@ namespace {
 
 // Directories inside the executable's folder are stored relative to it, so a portable
 // installation keeps working after being moved or copied instead of pointing at its old place.
+// Portable installations only exist on Windows (GetExeDirectory is Windows-only), so other
+// platforms store and read paths unchanged.
 std::string ToStoredPath(const std::string& value) {
 #ifndef _WIN32
-    // GetExeDirectory only exists on Windows (portable installs); Android stores SAF URIs.
     return value;
 #else
     const std::filesystem::path absolute = std::filesystem::path{FS::ToU8String(value)};
@@ -46,13 +47,11 @@ std::string ToStoredPath(const std::string& value) {
 std::filesystem::path ResolveStoredPath(const std::string& value) {
     const std::filesystem::path stored = std::filesystem::path{FS::ToU8String(value)};
 #ifdef _WIN32
-    if (value.empty() || stored.is_absolute()) {
-        return stored;
+    if (!value.empty() && !stored.is_absolute()) {
+        return FS::GetExeDirectory() / stored;
     }
-    return FS::GetExeDirectory() / stored;
-#else
-    return stored;
 #endif
+    return stored;
 }
 
 } // Anonymous namespace
@@ -496,16 +495,16 @@ void Config::SavePlayerValues(const std::size_t player_index) {
         WriteIntegerSetting(std::string(player_prefix).append("vibration_strength"),
                             player.vibration_strength, std::make_optional(100));
         WriteIntegerSetting(std::string(player_prefix).append("body_color_left"),
-                            static_cast<uint32_t>(player.body_color_left),
+                            player.body_color_left,
                             std::make_optional(Settings::JOYCON_BODY_NEON_BLUE));
         WriteIntegerSetting(std::string(player_prefix).append("body_color_right"),
-                            static_cast<uint32_t>(player.body_color_right),
+                            player.body_color_right,
                             std::make_optional(Settings::JOYCON_BODY_NEON_RED));
         WriteIntegerSetting(std::string(player_prefix).append("button_color_left"),
-                            static_cast<uint32_t>(player.button_color_left),
+                            player.button_color_left,
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_BLUE));
         WriteIntegerSetting(std::string(player_prefix).append("button_color_right"),
-                            static_cast<uint32_t>(player.button_color_right),
+                            player.button_color_right,
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_RED));
     }
 }
