@@ -17,6 +17,14 @@ if (ANDROID)
     target_link_options(suyu_libretro PRIVATE "-Wl,-Bsymbolic")
 endif()
 
+# crueter-ci OpenSSL 4.0.0's static libcrypto.a references poly1305_blocks_sve2
+# with an ADRP relocation (openssl/openssl#31670). LLD rejects that in a shared
+# library unless the symbol binds locally. yuzu-android links the same archive
+# with this flag.
+if (ANDROID)
+    target_link_options(suyu_libretro PRIVATE "-Wl,-Bsymbolic")
+endif()
+
 set_target_properties(suyu_libretro PROPERTIES
     PREFIX ""
     OUTPUT_NAME "suyu_libretro"
