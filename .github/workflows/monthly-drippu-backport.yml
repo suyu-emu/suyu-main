@@ -1,0 +1,85 @@
+name: Monthly Drippu Backport
+
+# Runs on the 1st of every month at 03:00 UTC. Pulls the exact commits from the
+# drippu repository into a dedicated branch on this repo and opens a DRAFT PR.
+# The PR is never auto-merged. Drippu-exclusive docs/branding/tooling are
+# ignored so only shared emulator code is proposed for backport.
+on:
+  schedule:
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: monthly-drippu-backport-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    name: Create Monthly Drippu Backport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout suyu-main (default branch)
+        uses: actions/checkout@v4
+        with:
+          ref: mk8-recomp
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Configure git
+        run: |
+          git config user.name "suyu-deploy[bot]"
+          git config user.email "323135325+suyu-deploy[bot]@users.noreply.github.com"
+
+      - name: Fetch drippu commits
+        run: |
+          git remote add drippu https://github.com/suyu-emu/drippu.git
+          git fetch drippu main --no-tags
+
+      - name: Create backport branch with drippu commits
+        id: merge
+        run: |
+          # Reset the branch to the current suyu-main default branch each month.
+          git checkout -B drippu-backport mk8-recomp
+          # Merge the exact drippu commits (preserves drippu history in the branch).
+          git merge --no-ff --no-edit drippu/main || {
+            echo "Merge conflicts detected; taking drippu versions for shared code."
+            git checkout --theirs .
+            git add -A
+          }
+          # Ignore drippu-exclusive docs/branding/tooling: restore suyu-main's
+          # versions (or remove them) so they never enter the backport PR.
+          git checkout mk8-recomp -- \
+            README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md \
+            docs branding .github/ISSUE_TEMPLATE .cursor .qlty \
+            tools/nup 2>/dev/null || true
+          git add -A
+          git commit --amend --no-edit || echo "Nothing to amend"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Push backport branch
+        run: git push --force origin drippu-backport
+
+      - name: Create or refresh DRAFT PR (never auto-merged)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="Monthly Drippu Backport"
+          BODY="Automated monthly backport of drippu commits into suyu-main. DRAFT - for review only; do not auto-merge. Drippu-exclusive docs, branding and tooling are ignored."
+          NUM=$(gh pr list --repo "${{ github.repository }}" --head drippu-backport --base mk8-recomp --state all --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$NUM" ]; then
+            gh pr edit "$NUM" --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY" || true
+            # Ensure it stays a draft and is never merged automatically.
+            gh pr ready "$NUM" --undo --repo "${{ github.repository }}" 2>/dev/null || true
+            gh pr edit "$NUM" --repo "${{ github.repository }}" --add-label "do-not-merge" 2>/dev/null || true
+          else
+            gh pr create --repo "${{ github.repository }}" \
+              --base mk8-recomp --head drippu-backport \
+              --title "$TITLE" --body "$BODY" --draft || true
+            NUM=$(gh pr list --repo "${{ github.repository }}" --head drippu-backport --base mk8-recomp --state open --json number --jq '.[0].number' 2>/dev/null || true)
+            [ -n "$NUM" ] && gh pr edit "$NUM" --repo "${{ github.repository }}" --add-label "do-not-merge" 2>/dev/null || true
+          fi
