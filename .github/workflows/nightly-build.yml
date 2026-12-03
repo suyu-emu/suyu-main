@@ -329,7 +329,7 @@ jobs:
         with:
           usesh: true
           prepare: |
-            pkg install -y cmake ninja qt6-base qt6-multimedia openssl pulseaudio \
+            pkg install -y cmake ninja qt6-base qt6-multimedia qt6-charts openssl pulseaudio \
               vulkan-headers pkgconf libX11 libXext libXrandr libXScrnSaver \
               libXcursor libXi libXfixes libXinerama libXrender libXtst \
               wayland wayland-protocols libdecor mesa-libs evdev-proto \
