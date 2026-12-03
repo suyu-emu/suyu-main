@@ -1,44 +1,24 @@
 # Exporting a Game
 
-Drippu offers standalone Apple builds through NxNative or NX2Apple and
-artifact bundles through the built-in exporter.
-
-## Standalone Mac apps and iPhone or iPad IPAs
-
-Open **File > Export Game...** and select the game with **From Library**.
-
-- **On an Apple silicon Mac**, choose **Build with NxNative…**. The dialog
-  accepts a pinned NxNative checkout or the NX2Apple Mac release and can build
-  either a Mac app or an iPhone or iPad IPA. See the
-  [Mac toolchain setup](../../dist/macos/nxnative/setup.md).
-- **On Windows x64**, choose **Build iPhone/iPad IPA with NX2Apple…** and select
-  the extracted NX2Apple Windows release. See the
-  [Windows toolchain setup](../../dist/nxnative/windows.md).
-
-Select your console's `prod.keys`, the base game package, and any matching
-update or DLC package files. Choose an output folder and run **Check
-compatibility** before building. Launch a Mac app from Finder. An IPA is
-unsigned and must be signed and sideloaded onto a supported device.
-
-## Built-in artifact bundles
-
 Use **File > Export Game...** to turn a game into its own package. On Windows the
 package is a program you can double-click or launch from Steam, without opening suyu's
-window. Each time it starts it reads **your own game file**, which suyu decrypts with
+window. The default **Reference** package reads **your own game file**, which suyu decrypts with
 **the keys you installed** from your own Switch - exactly as when you play the game in
 suyu. Without that file and those keys an export does not run.
 
-> **An export is a local package, not a suyu release, and not a copy of the game.**
-> Official suyu downloads contain no games, keys or firmware. An export contains no game
-> files, keys or firmware either: it records where your game file is. Hybrid and static
-> exports do contain code translated from the game (the **Source** format as C), which
-> only runs inside suyu together with your game file and keys; there is no standalone
-> program. The exporter does not check who owns the game, and nothing about how an
+> **An export is a local package, not a suyu release.**
+> Official suyu downloads contain no games, keys or firmware. Reference exports
+> record where your game file is. Optional **Portable** packages copy encrypted game,
+> update and DLC files into the export, bound to the same console's keys; they still
+> require those keys. Neither package type copies keys or firmware. Hybrid and Static
+> exports include code translated from the game (the **Source** format as C).
+> A Source export alone is not playable; compiled exports use suyu's embedded host
+> with your game content and keys. The exporter does not check who owns the game, and nothing about how an
 > export is made shows that it may be shared. Do not upload exports, or logs and dumps
 > made with them, to suyu's release or support channels.
 >
-> **Re-export static and Hybrid packages for v0.0.12.** The code-guard fix is compiled
-> into each game's generated code. Updating suyu alone does not change an existing
+> **Re-export Static and Hybrid packages for v14.0.1.** The graphics defaults and
+> host fixes are embedded in each game's package. Updating suyu alone does not change an existing
 > game executable. Packages made with v0.0.10 or earlier still need regeneration
 > because their older code format is unsupported.
 
@@ -57,9 +37,9 @@ suyu. Without that file and those keys an export does not run.
 
 ## Choose the target and backend
 
-The built-in exporter can make Windows, Linux and macOS artifact bundles.
-Windows supports ready-to-run builds. Linux and macOS artifact bundles use
-**Source** format, with generated code to compile yourself.
+The dialog can make Windows, Linux and macOS packages. Only a Windows export can
+produce a ready-to-run program. Linux and macOS exports are **Source** only: they
+contain generated code to compile yourself and no bundled runtime.
 
 The CPU backends, in the order the dialog lists them:
 
@@ -124,7 +104,7 @@ run a game.
 - **Source (developers)** writes the generated C project, its `CMakeLists.txt` and a
   build script, and stops there. It does not include a compiled program, so the result
   is not playable; it is for compiling elsewhere or inspecting the generated code. This
-  is the only format for Linux and macOS artifact bundles. The generated C is translated from the game's
+  is the only format for Linux and macOS. The generated C is translated from the game's
   code, so a Source export is game-derived, but it carries none of the game's own files
   (no modules, data segments, ExeFS or RomFS). It builds only libraries that suyu loads
   alongside your game file; there is no standalone program to build from it.
