@@ -141,6 +141,7 @@ private:
     bool m_is_signaled : 1 = false;
     bool m_is_initialized : 1 = false;
     bool m_is_application : 1 = false;
+    bool m_uses_pauth_returns : 1 = false;
     bool m_is_default_application_system_resource : 1 = false;
     bool m_is_suspended : 1 = false;
     bool m_is_immortal : 1 = false;
@@ -252,6 +253,10 @@ public:
 
     bool IsApplication() const {
         return m_is_application;
+    }
+
+    bool UsesPAuthReturns() const {
+        return m_uses_pauth_returns;
     }
 
     bool IsDefaultApplicationSystemResource() const {
