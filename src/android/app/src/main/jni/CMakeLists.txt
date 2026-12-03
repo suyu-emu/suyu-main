@@ -52,6 +52,10 @@ if (NOT DEFINED SUYU_PROTOC_EXE)
             message(FATAL_ERROR "Failed to download protoc: ${_protoc_status}")
         endif ()
     endif ()
+    # Downloaded binaries are not executable by default on Unix hosts.
+    file(CHMOD "${SUYU_PROTOC_EXE}"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                    GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endif ()
 
 set(SUYU_IPC_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/../proto/suyu_ipc.proto")
