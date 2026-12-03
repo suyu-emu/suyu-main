@@ -57,8 +57,7 @@ bool DmaPusher::Step() {
     }
 
     if (prefetch_size > 0) {
-        ProcessCommands(std::span<const CommandHeader>{command_list.prefetch_command_list.data(),
-                                                        prefetch_size});
+        ProcessCommands(command_list.prefetch_command_list);
         dma_pushbuffer.pop();
         return true;
     }

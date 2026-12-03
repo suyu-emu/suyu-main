@@ -41,8 +41,6 @@ add_library(core STATIC
     recompiler/npdm_info.h
     core.cpp
     core.h
-    libretro_wrapper.cpp
-    libretro_wrapper.h
     game_settings.cpp
     game_settings.h
     core_timing.cpp
@@ -86,6 +84,9 @@ add_library(core STATIC
     file_sys/control_metadata.cpp
     file_sys/control_metadata.h
     file_sys/errors.h
+    file_sys/export_bake.h
+    file_sys/export_content.cpp
+    file_sys/export_content.h
     file_sys/fs_directory.h
     file_sys/fs_file.h
     file_sys/fs_filesystem.h
@@ -1117,6 +1118,8 @@ add_library(core STATIC
     hle/service/spl/spl_types.h
     hle/service/ssl/cert_store.cpp
     hle/service/ssl/cert_store.h
+    hle/service/ssl/nextendo_nat_rewrite.cpp
+    hle/service/ssl/nextendo_nat_rewrite.h
     hle/service/ssl/ssl.cpp
     hle/service/ssl/ssl.h
     hle/service/ssl/ssl_backend.h
@@ -1179,12 +1182,16 @@ add_library(core STATIC
     loader/nax.h
     loader/nca.cpp
     loader/nca.h
+    loader/nextendo_s3_patches.cpp
+    loader/nextendo_s3_patches.h
     loader/nro.cpp
     loader/nro.h
     loader/nso.cpp
     loader/nso.h
     loader/nup.cpp
     loader/nup.h
+    loader/nup_app.cpp
+    loader/nup_app.h
     loader/nsp.cpp
     loader/nsp.h
     loader/xci.cpp
@@ -1216,11 +1223,6 @@ endif()
 
 if (WIN32)
     target_compile_definitions(core PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-
-    if(TARGET iw)
-        target_link_libraries(core PRIVATE iw)
-        message(STATUS "Linking 'core' with iw on Linux.")
-    endif()
 endif()
 
 if (MSVC)
@@ -1244,7 +1246,7 @@ else()
 endif()
 
 target_include_directories(core PRIVATE ${OPUS_INCLUDE_DIRS})
-target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz nintendo_library)
+target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz)
 
 if (BOOST_NO_HEADERS)
     target_link_libraries(core PUBLIC Boost::container Boost::heap Boost::asio Boost::crc)
@@ -1315,6 +1317,14 @@ endif()
 
 if (SUYU_NO_JIT)
     target_compile_definitions(core PUBLIC SUYU_NO_JIT)
+endif()
+
+file(READ "${PROJECT_SOURCE_DIR}/dist/nxnative/nextendo/nextendo-network-ca.pem" NEXTENDO_NETWORK_PEM)
+configure_file(hle/service/ssl/nextendo_ca.h.in nextendo_ca.h @ONLY)
+set_property(SOURCE hle/service/ssl/ssl_backend_openssl.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_property(SOURCE hle/service/acc/acc.cpp hle/service/ssl/ssl.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/dist/nxnative/nextendo")
+    set_property(SOURCE hle/service/acc/acc.cpp hle/service/ssl/ssl.cpp APPEND PROPERTY COMPILE_DEFINITIONS DRIPPU_APPLE_GAME_SESSION)
 endif()
 
 target_sources(core PRIVATE hle/service/ssl/ssl_backend_openssl.cpp)

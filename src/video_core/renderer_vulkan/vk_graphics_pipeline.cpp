@@ -278,17 +278,9 @@ GraphicsPipeline::GraphicsPipeline(
         num_textures += Shader::NumDescriptors(info->texture_descriptors);
         num_image_elements += Shader::NumDescriptors(info->texture_descriptors);
         num_image_elements += Shader::NumDescriptors(info->image_descriptors);
-        for (const auto& desc : info->texture_descriptors) {
-            uses_attribute_handle |= desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX;
-        }
         num_descriptor_entries += NumDescriptorEntries(*info);
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
-    for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {
-        if (stage_infos[NUM_STAGES - 1].stores_frag_color[index]) {
-            fragment_color_outputs |= 1u << index;
-        }
-    }
     auto func{[this, shader_notify, &render_pass_cache, &descriptor_pool, pipeline_statistics] {
         const bool time_pipeline = PipelineTimingEnabled(key.Hash());
         const auto setup_start = time_pipeline ? std::chrono::steady_clock::now()
@@ -388,9 +380,6 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         const auto read_handle{[&](const auto& desc, u32 index) {
-            if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
-                return TexturePair(attribute_handle, via_header_index);
-            }
             ASSERT(cbufs[desc.cbuf_index].enabled);
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
@@ -569,23 +558,14 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         buffer_cache.any_buffer_uploaded = false;
     }
     texture_cache.UpdateRenderTargets(false);
-    texture_cache.CheckFeedbackLoop(
-        std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
-        device.NeedsFeedbackLoopLayout());
+    texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
+                                                                                 views.size()});
     return ConfigureDraw(rescaling, render_area);
 }
 
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                      const RenderAreaPushConstant& render_area) {
-    if (device.NeedsFeedbackLoopLayout()) {
-        // The driver leaves a color buffer the fragment shader has no output for as it is
-        const u32 written_targets = texture_cache.WrittenColorTargets() & fragment_color_outputs;
-        texture_cache.NoteFeedbackLoops(written_targets);
-        scheduler.RequestRenderpass(texture_cache.GetFramebuffer(),
-                                    texture_cache.SampledColorTargets(), written_targets);
-    } else {
-        scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
-    }
+    scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
     if (!is_built.load(std::memory_order::acquire)) {
         // Wait here rather than from a recorded command. The recorded wait ran
         // on the scheduler thread after this draw had already been queued, so

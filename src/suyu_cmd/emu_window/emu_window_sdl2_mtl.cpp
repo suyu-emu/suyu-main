@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+// Apple SDL Metal window stub only. Live macOS rendering is Vulkan via
+// EmuWindow_SDL2_VK + MoltenVK. This translation unit is target_sources'd on
+// APPLE as a hook for a future native Metal backend; it does not include
+// renderer_metal or construct a Metal GPU renderer.
+
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -9,14 +14,13 @@
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
 #include "suyu_cmd/emu_window/emu_window_sdl2_mtl.h"
-#include "video_core/renderer_metal/renderer_metal.h"
 
 #include <SDL3/SDL.h>
 
 EmuWindow_SDL2_MTL::EmuWindow_SDL2_MTL(InputCommon::InputSubsystem* input_subsystem_,
                                        Core::System& system_, bool fullscreen)
     : EmuWindow_SDL2{input_subsystem_, system_} {
-    const std::string window_title = fmt::format("suyu {} | {}-{} (Metal)", Common::g_build_name,
+    const std::string window_title = fmt::format("drippu {} | {}-{} (Metal)", Common::g_build_name,
                                                  Common::g_scm_branch, Common::g_scm_desc);
     render_window =
         SDL_CreateWindow(window_title.c_str(),
@@ -48,7 +52,7 @@ EmuWindow_SDL2_MTL::EmuWindow_SDL2_MTL(InputCommon::InputSubsystem* input_subsys
     OnResize();
     OnMinimalClientAreaChangeRequest(GetActiveConfig().min_client_area_size);
     SDL_PumpEvents();
-    LOG_INFO(Frontend, "suyu Version: {} | {}-{} (Metal)", Common::g_build_name,
+    LOG_INFO(Frontend, "drippu Version: {} | {}-{} (Metal)", Common::g_build_name,
              Common::g_scm_branch, Common::g_scm_desc);
 }
 

@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
+#include <set>
+#include <string>
 #include <utility>
 
 #include "core/frontend/emu_window.h"
@@ -43,8 +46,15 @@ public:
     /// Wait for the next event on the main thread.
     void WaitEvent();
 
-    /// Supplies the frontend configuration writer used by the F12 controls panel.
-    void SetConfigSaveCallback(std::function<void()> callback);
+    void RefreshWindowStatus();
+
+    /// Hand connected gamepads to player slots; see SuyuCmd::AssignControllers.
+    void AutoAssignControllers();
+
+    /// Replay the TAS script from the user TAS directory instead of waiting for
+    /// a hotkey, and quit once it runs out. Call before the system is run.
+    void EnableTasPlayback();
+    void SetTasBaselineCheckpoint(size_t frame, std::function<void()> capture);
 
     // Sets the window icon from suyu.bmp
     void SetWindowIcon();
@@ -110,6 +120,9 @@ protected:
     /// Last progress seen while running. The driver rewinds its counter to zero
     /// when the script ends, so the final status cannot report how far it got.
     std::size_t tas_progress = 0;
+    std::size_t tas_checkpoint = 0;
+    std::chrono::steady_clock::time_point tas_start_time;
+    std::function<void()> tas_capture;
 
     /// Is the window still open?
     bool is_open = true;
@@ -143,9 +156,6 @@ protected:
 
     /// suyu core instance
     Core::System& system;
-
-    /// Persists live input changes made through the F12 controls panel.
-    std::function<void()> config_save_callback;
 };
 
 class DummyContext : public Core::Frontend::GraphicsContext {};

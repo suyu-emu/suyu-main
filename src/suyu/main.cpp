@@ -14,7 +14,6 @@
 #include <map>
 #include <mutex>
 #include <set>
-#include <string_view>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -25,6 +24,7 @@
 #include "core/hle/service/am/applet_manager.h"
 #include "core/loader/nca.h"
 #include "core/loader/nro.h"
+#include "core/loader/nup.h"
 #include "core/tools/renderdoc.h"
 
 #ifdef __APPLE__
@@ -36,6 +36,8 @@
 #include <QtDBus/QDBusMessage>
 #include <QtDBus/QtDBus>
 #include <sys/socket.h>
+#endif
+#ifdef __linux__
 #include "common/linux/gamemode.h"
 #endif
 
@@ -67,6 +69,9 @@
 #include "frontend_common/content_manager.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
+#ifdef Q_OS_MACOS
+#include "session.h"
+#endif
 #include "suyu/multiplayer/state.h"
 #include "suyu/util/controller_navigation.h"
 
@@ -107,10 +112,8 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScreen>
 #include <QSplashScreen>
-#include <QWindow>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
@@ -130,7 +133,6 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #endif
 
 #include <fmt/format.h>
-#include "common/cpu_cache_affinity.h"
 #include "common/detached_tasks.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
@@ -145,6 +147,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include <DbgHelp.h>
 #include <shlobj.h>
 #include "common/windows/timer_resolution.h"
+#pragma comment(lib, "Dbghelp.lib")
 #endif
 #include "common/cpu_features.h"
 #include "common/settings.h"
@@ -205,10 +208,13 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "suyu/setup_dialog.h"
 #include "suyu/gamer_environment.h"
 #include "suyu/nintendo_account.h"
-#include "suyu/social_sidebar.h"
 #include "suyu/external_decryption_tool.h"
 #include "suyu/mods_browser_dialog.h"
 #include "suyu/steam_integration.h"
+#ifdef ENABLE_UPDATE_CHECKER
+#include "frontend_common/update_checker.h"
+#include "suyu/update_dialog.h"
+#endif
 #include "suyu/user_manual_widget.h"
 #include "suyu/util/clickable_label.h"
 #include "suyu/vk_device_info.h"
@@ -425,6 +431,8 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
       provider{std::make_unique<FileSys::ManualContentProvider>()} {
 #ifdef __unix__
     SetupSigInterrupts();
+#endif
+#ifdef __linux__
     SetGamemodeEnabled(Settings::values.enable_gamemode.GetValue());
 #endif
     system->Initialize();
@@ -744,6 +752,23 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
     if (!has_gamepath && is_qlaunch) {
         OnHomeMenu();
     }
+    // The CPU backend is chosen when the process starts, so the recompiled
+    // images have to be in place *before* BootGame - loading them afterwards
+    // (as the deferred SUYU_RECOMP_DIR hook below did for a command-line game)
+    // silently boots the game on the JIT instead. SUYU_RECOMP_DIR is the
+    // explicit debugging override. Automatic package and cache selection
+    // happens in BootGame after the loader reports the title ID.
+    if (!game_path.isEmpty()) {
+        const QString recomp_dir = QString::fromLocal8Bit(qgetenv("SUYU_RECOMP_DIR"));
+        if (!recomp_dir.isEmpty()) {
+            const int loaded = LoadRecompiledImagesFrom(recomp_dir);
+            if (loaded == 0) {
+                LOG_WARNING(Frontend, "No recompiled images under {}, booting on the JIT",
+                            recomp_dir.toStdString());
+            }
+        }
+    }
+
     if (single_game_mode_) {
         EnterSingleGameMode();
     }
@@ -756,7 +781,7 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
     // the setup rather than it appearing over a blank screen. Skipped entirely
     // when a game was launched directly from the command line - that user is
     // not sitting down to a first run.
-    if (game_path.isEmpty() && !args.contains(QStringLiteral("--verify-startup"))) {
+    if (game_path.isEmpty()) {
         QTimer::singleShot(0, this, [this]() { RunFirstRunSetupIfNeeded(); });
     }
 
@@ -767,13 +792,15 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
     if (game_path.isEmpty() && !qEnvironmentVariableIsEmpty("SUYU_RECOMP_DIR")) {
         QTimer::singleShot(0, this, [this]() { OnLoadRecompiledImage(); });
     }
+
+#ifdef ENABLE_UPDATE_CHECKER
+    // Deferred past first paint; the check itself runs off-thread and the
+    // dialog only opens when something newer answered.
+    QTimer::singleShot(5000, this, [this]() { RunStartupUpdateCheck(); });
+#endif
 }
 
 GMainWindow::~GMainWindow() {
-    // QObject children die after C++ members; join while their owners still live.
-    if (game_list) {
-        game_list->ShutdownPopulate();
-    }
     // will get automatically deleted otherwise
     if (render_window->parent() == nullptr) {
         delete render_window;
@@ -1794,6 +1821,21 @@ void GMainWindow::ConnectMenuEvents() {
         connect_menu(load_recomp_action, &GMainWindow::OnLoadRecompiledImage);
     }
 
+#ifdef Q_OS_MACOS
+    auto* nextendo = ui->menu_Multiplayer->addMenu(tr("Nextendo"));
+    connect(nextendo->addAction(tr("Account…")), &QAction::triggered, this,
+            [] { drippu_manage_session(); });
+    auto* matchmaking = nextendo->addAction(tr("Route game traffic to Nextendo"));
+    matchmaking->setCheckable(true);
+    connect(nextendo, &QMenu::aboutToShow, this, [this, matchmaking] {
+        matchmaking->setChecked(Settings::values.enable_nextendo.GetValue());
+        matchmaking->setEnabled(!system->IsPoweredOn());
+    });
+    connect(matchmaking, &QAction::triggered, this, [this](bool checked) {
+        Settings::values.enable_nextendo.SetValue(checked);
+        OnSaveConfig();
+    });
+#endif
     // Emulation
     connect_menu(ui->action_Pause, &GMainWindow::OnPauseContinueGame);
     connect_menu(ui->action_Stop, &GMainWindow::OnStopGame);
@@ -1878,6 +1920,11 @@ void GMainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Configure_External_Decryption,
                  &GMainWindow::OnConfigureExternalDecryption);
     connect_menu(ui->action_About, &GMainWindow::OnAbout);
+#ifdef ENABLE_UPDATE_CHECKER
+    connect_menu(ui->action_Check_For_Updates, &GMainWindow::OnCheckForUpdates);
+#else
+    ui->action_Check_For_Updates->setVisible(false);
+#endif
     connect_menu(ui->action_Open_User_Manual, &GMainWindow::OnOpenUserManual);
 }
 
@@ -2156,8 +2203,6 @@ bool GMainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPa
         nullptr,                                             // Net Connect
     });
 
-    // Before Load creates the emulated CPU threads.
-    Common::ApplyLargestCacheAffinity(Settings::values.cache_affinity.GetValue());
     const Core::SystemResultStatus result{
         system->Load(*render_window, filename.toStdString(), params)};
 
@@ -2313,9 +2358,9 @@ void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletP
 
     // Check for keys and firmware before the loader opens the file, so a
     // missing key is reported to the player before any decryption is attempted.
-    if (Loader::AppLoader_NRO::IdentifyType(
-            Core::GetGameFileFromPath(vfs, filename.toStdString())) != Loader::FileType::NRO) {
-        if (!ContentManager::AreKeysPresent()) {
+    const auto boot_file = Core::GetGameFileFromPath(vfs, filename.toStdString());
+    if (Loader::AppLoader_NRO::IdentifyType(boot_file) != Loader::FileType::NRO) {
+        if (!Loader::HasNupSignature(boot_file) && !ContentManager::AreKeysPresent()) {
             QMessageBox box(QMessageBox::Warning, tr("Decryption Keys Missing"),
                             tr("suyu has no decryption keys installed.\n\n"
                                "Games need the keys dumped from your own Switch. suyu does not "
@@ -2367,49 +2412,6 @@ void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletP
     ConfigureFilesystemProvider(filename.toStdString());
     const auto v_file = Core::GetGameFileFromPath(vfs, filename.toUtf8().constData());
     const auto loader = Loader::GetLoader(*system, v_file, params.program_id, params.program_index);
-
-    // The CPU backend is selected while LoadROM creates the application
-    // process, so choose the title's verified AOT image before that call. This
-    // lives in the common boot path rather than the constructor so launches
-    // from the library, recent-files menu, drag-and-drop, and the command line
-    // all follow the same static-first policy.
-    const bool keep_manual_selection =
-        std::exchange(preserve_recompiled_images_for_next_boot_, false) &&
-        RecompiledImagesLoaded();
-    if (!keep_manual_selection) {
-        QString game_name;
-        if (loader != nullptr) {
-            std::string loader_title;
-            if (loader->ReadTitle(loader_title) == Loader::ResultStatus::Success) {
-                game_name = QString::fromStdString(loader_title).trimmed();
-            }
-        }
-
-        QString recomp_dir = QString::fromLocal8Bit(qgetenv("SUYU_RECOMP_DIR"));
-        if (recomp_dir.isEmpty()) {
-            recomp_dir = FindRecompiledImageDirFor(filename, game_name);
-        }
-
-        // Images are process-specific. Leaving the previous game's dispatcher
-        // installed would make the next title enter ArmRecomp only to fail its
-        // identity check and spend the whole run behind an unnecessary wrapper.
-        if (RecompiledImagesLoaded()) {
-            UnloadRecompiledImages();
-        }
-        if (!recomp_dir.isEmpty()) {
-            const int loaded = LoadRecompiledImagesFrom(recomp_dir);
-            if (loaded == 0) {
-                LOG_WARNING(Frontend, "No compatible recompiled images under {}; booting on JIT",
-                            recomp_dir.toStdString());
-            } else {
-                LOG_INFO(Frontend, "Static-first launch selected {} AOT image(s) for '{}'", loaded,
-                         filename.toStdString());
-            }
-        }
-    } else {
-        LOG_INFO(Frontend, "Using manually selected recompiled images for '{}'",
-                 filename.toStdString());
-    }
 
     if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
         type == StartGameType::Normal) {
@@ -2703,7 +2705,7 @@ void GMainWindow::OnEmulationStopped() {
 
     discord_rpc->Update();
 
-#ifdef __unix__
+#ifdef __linux__
     Common::Linux::StopGamemode();
 #endif
 
@@ -4017,23 +4019,13 @@ void GMainWindow::OnExportRecompiledSource(const QString& output_dir, bool sourc
     auto* future_watcher = new QFutureWatcher<suyu::recomp::RecompileStats>(this);
     connect(future_watcher, &QFutureWatcher<suyu::recomp::RecompileStats>::finished, this,
             [this, future_watcher, output_dir]() {
-                try {
-                    const auto stats = future_watcher->result();
-                    QMessageBox::information(
-                        this, tr("Recompile Export"),
-                        tr("Exported %1 blocks (%2 instructions) to:\n%3")
-                            .arg(static_cast<int>(stats.blocks))
-                            .arg(static_cast<int>(stats.instructions))
-                            .arg(output_dir));
-                } catch (const std::exception& error) {
-                    QMessageBox::critical(
-                        this, tr("Recompile Export Failed"),
-                        tr("The recompiler could not write the export:\n%1")
-                            .arg(QString::fromUtf8(error.what())));
-                } catch (...) {
-                    QMessageBox::critical(this, tr("Recompile Export Failed"),
-                                          tr("The recompiler could not write the export."));
-                }
+                const auto stats = future_watcher->result();
+                QMessageBox::information(
+                    this, tr("Recompile Export"),
+                    tr("Exported %1 blocks (%2 instructions) to:\n%3")
+                        .arg(static_cast<int>(stats.blocks))
+                        .arg(static_cast<int>(stats.instructions))
+                        .arg(output_dir));
                 future_watcher->deleteLater();
             });
 
@@ -4059,7 +4051,7 @@ void GMainWindow::OnStartGame() {
 
     discord_rpc->Update();
 
-#ifdef __unix__
+#ifdef __linux__
     Common::Linux::StartGamemode();
 #endif
 }
@@ -4083,7 +4075,7 @@ void GMainWindow::OnPauseGame() {
     UpdateMenuState();
     AllowOSSleep();
 
-#ifdef __unix__
+#ifdef __linux__
     Common::Linux::StopGamemode();
 #endif
 }
@@ -4293,10 +4285,6 @@ void GMainWindow::HideFullscreen() {
             render_window->show();
         }
     }
-    // Leaving fullscreen means the UI is visible.
-    // Keep the mouse cursor visible while using the UI.
-    ShowMouseCursor();
-    mouse_hide_timer.stop();
 }
 
 void GMainWindow::ToggleWindowMode() {
@@ -4506,7 +4494,7 @@ void GMainWindow::OnConfigure() {
     DarkModeState old_dark_mode_state = UISettings::values.dark_mode_state;
     const bool old_discord_presence = UISettings::values.enable_discord_presence.GetValue();
     const auto old_language_index = Settings::values.language_index.GetValue();
-#ifdef __unix__
+#ifdef __linux__
     const bool old_gamemode = Settings::values.enable_gamemode.GetValue();
 #endif
 
@@ -4592,7 +4580,7 @@ void GMainWindow::OnConfigure() {
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
     }
-#ifdef __unix__
+#ifdef __linux__
     if (Settings::values.enable_gamemode.GetValue() != old_gamemode) {
         SetGamemodeEnabled(Settings::values.enable_gamemode.GetValue());
     }
@@ -5388,9 +5376,6 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
             game_list->show();
         }
     }
-
-    // --- Social Sidebar dock (suppressed - social is inside GamerEnvironment now) ---
-    if (social_sidebar_dock_) social_sidebar_dock_->setVisible(false);
 
     // --- MCP Server (available in all modes) ---
     const bool allow_runtime_mcp = !emulation_running;
@@ -6682,10 +6667,8 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
     const bool show_debug = (mode == AppMode::Hacker) && !emulation_running;
     [[maybe_unused]] const bool show_partial_debug = false;
 
-#if MICROPROFILE_ENABLED
     if (microProfileDialog)
         microProfileDialog->setVisible(show_debug);
-#endif
     if (waitTreeWidget)
         waitTreeWidget->setVisible(show_debug);
     // The controller view is hidden with the rest of the debug panes but never
@@ -6709,6 +6692,32 @@ void GMainWindow::OnAbout() {
     AboutDialog aboutDialog(this);
     aboutDialog.exec();
 }
+
+#ifdef ENABLE_UPDATE_CHECKER
+void GMainWindow::OnCheckForUpdates() {
+    UpdateDialog dialog(this, [this] { config->SaveAllValues(); });
+    dialog.CheckNow();
+    dialog.exec();
+}
+
+void GMainWindow::RunStartupUpdateCheck() {
+    if (!Settings::values.update_check_startup.GetValue()) {
+        return;
+    }
+    // Off the UI thread; only intrude when something newer actually answered.
+    // The dialog re-checks on open, so an update found here costs one extra
+    // fetch - worth it to stay silent when up to date.
+    auto* watcher = new QFutureWatcher<std::optional<UpdateChecker::SourcedRelease>>(this);
+    connect(watcher, &QFutureWatcher<std::optional<UpdateChecker::SourcedRelease>>::finished,
+            this, [this, watcher] {
+                watcher->deleteLater();
+                if (watcher->result().has_value()) {
+                    OnCheckForUpdates();
+                }
+            });
+    watcher->setFuture(QtConcurrent::run(&UpdateChecker::GetBestUpdate));
+}
+#endif
 
 // Count library entries that point at a file that is actually there. The model
 // also carries group rows and "owned://" placeholders, neither of which is
@@ -7115,97 +7124,121 @@ namespace {
         std::string name;
         Core::RecompLookupFn lookup;
         void (*set_base)(u64);
-        Core::RecompBuildIdFn build_id;
-        Core::RecompTextHashFn text_sha256;
-        Core::RecompTextSizeFn text_size;
+        Core::RecompBlockFn run_slice;
+        // Hands out the image's block index so the dispatcher can do the lookup
+        // itself instead of calling across the shared-object boundary for it.
+        int (*get_index)(u64*, u64*, Core::RecompBlockFn**);
         u64 base = 0;
         unsigned (*guard_v2)(unsigned) = nullptr;
         unsigned image_abi = 0;
     };
-struct PendingRecompImageBinding {
-    RecompImage* image{};
-    u64 base{};
-    std::size_t index{};
-    std::string module_name;
-};
 std::vector<QLibrary*> loaded_images;
 std::vector<RecompImage> loaded_records;
-std::vector<PendingRecompImageBinding> pending_image_bindings;
-std::size_t pending_image_binding_count{};
+constexpr unsigned CurrentRecompImageAbi = 5;
+// ABI 6 is ABI 5 plus the FM1 page-table fast path; exports produce it unless
+// SUYU_AOT_FASTMEM=0. A bundle is one ABI or the other, never mixed.
+constexpr unsigned FastmemRecompImageAbi = 6;
+
+// Off unless asked for: this sits on the dispatch path, which runs tens of
+// millions of times a second.
+std::string miss_record_dir;
+std::mutex miss_mutex;
+std::map<std::string, std::set<u64>> recorded_misses;
+
+void RecordMiss(const std::string& module, u64 offset) {
+    std::scoped_lock lock{miss_mutex};
+    auto& set = recorded_misses[module];
+    if (set.size() >= 65536 || !set.insert(offset).second) {
+        return;
+    }
+    // Written out as each new address first appears rather than at exit: the
+    // process is stopped with a signal at the end of a benchmark, and an atexit
+    // handler is not guaranteed to see that.
+    QDir().mkpath(QString::fromStdString(miss_record_dir));
+    for (const auto& [name, offsets] : recorded_misses) {
+        std::ofstream out(miss_record_dir + "/" + name + ".roots");
+        for (u64 value : offsets) {
+            out << std::hex << value << "\n";
+        }
+    }
+    LOG_INFO(Frontend, "uncovered entry point {}+{:#x}", module, offset);
+}
+
+// A compact, sorted view of the records above. The dispatcher runs tens of
+// millions of times a second, and a RecompImage is ~56 bytes with a std::string
+// at the front, so walking the records themselves touches a cache line per
+// image. These entries are 24 bytes and contiguous.
+struct OwnerEntry {
+    u64 base;
+    Core::RecompLookupFn lookup;
+    Core::RecompBlockFn run_slice;
+    // A direct view of the image's block index. Hitting it is a bounds check and
+    // one load; missing it falls back to `lookup`, which also covers addresses
+    // outside the indexed range.
+    u64 idx_lo;
+    u64 idx_hi;
+    Core::RecompBlockFn* idx;
+    int record;
+};
+std::array<OwnerEntry, 16> owner_entries{};
+int owner_count = 0;
+
+void RebuildOwnerTable() {
+    int n = 0;
+    for (size_t k = 0; k < loaded_records.size() && n < static_cast<int>(owner_entries.size());
+         ++k) {
+        const auto& r = loaded_records[k];
+        if (r.base == 0 || !r.lookup) {
+            continue;
+        }
+        u64 lo = 0, hi = 0;
+        Core::RecompBlockFn* idx = nullptr;
+        if (!r.get_index || !r.get_index(&lo, &hi, &idx)) {
+            lo = 1;   // An empty range no pc can satisfy.
+            hi = 0;
+            idx = nullptr;
+        }
+        owner_entries[n++] =
+            OwnerEntry{r.base, r.lookup, r.run_slice, lo, hi, idx, static_cast<int>(k)};
+    }
+    std::sort(owner_entries.begin(), owner_entries.begin() + n,
+              [](const OwnerEntry& a, const OwnerEntry& b) { return a.base < b.base; });
+    owner_count = n;
+}
 } // Anonymous namespace
 
 void GMainWindow::UnloadRecompiledImages() {
     Core::SetRecompLookup(nullptr);
-    Core::SetRecompBinder(nullptr);
+    Core::SetRecompLongSlices(false);
     for (auto* lib : loaded_images) {
         lib->unload();
         lib->deleteLater();
     }
     loaded_images.clear();
     loaded_records.clear();
-    pending_image_bindings.clear();
-    pending_image_binding_count = 0;
+    owner_count = 0;
+    auto_loaded_recompiled_title_id = 0;
 }
 
 bool GMainWindow::RecompiledImagesLoaded() const {
     return !loaded_images.empty();
 }
 
-QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path,
-                                               const QString& game_name) {
+QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path, u64 title_id) {
+    // Every export package layout - Windows package dir, Linux AppDir usr/bin,
+    // macOS Contents/Resources - puts aot_cache beside the bundled ROM, so the
+    // ROM's own directory is the only place worth looking.
+    const QString base = QFileInfo(game_path).absolutePath();
     QStringList candidates;
-    const auto add_cache_layouts = [&candidates](const QString& cache_root) {
-        if (cache_root.isEmpty()) {
-            return;
-        }
-        // `exefs` is the current exporter layout. `recompiled` is retained for
-        // caches produced before that layout change and for hand-built trees.
-        candidates.append(cache_root + QStringLiteral("/exefs"));
-        candidates.append(cache_root + QStringLiteral("/recompiled"));
-    };
-
-    const QFileInfo game_info(game_path);
-    const QString game_dir = game_info.absolutePath();
-    add_cache_layouts(game_dir + QStringLiteral("/aot_cache"));
-    candidates.append(game_dir + QStringLiteral("/recompiled"));
-
-    // A source-only package boots exefs/main, while its aot_cache is a sibling
-    // of exefs. Account for that package shape as well as a ROM beside a cache.
-    QDir package_dir(game_dir);
-    if (package_dir.dirName().compare(QStringLiteral("exefs"), Qt::CaseInsensitive) == 0 &&
-        package_dir.cdUp()) {
-        add_cache_layouts(package_dir.absoluteFilePath(QStringLiteral("aot_cache")));
+    if (title_id != 0) {
+        candidates.append(QString::fromStdString(Common::FS::PathToUTF8String(
+            Common::FS::GetSuyuPath(Common::FS::SuyuPath::CacheDir) / "aot" /
+            fmt::format("{:016X}", title_id))));
     }
-
-    QStringList names;
-    const auto add_name = [&names](QString name) {
-        name = name.trimmed();
-        if (name.isEmpty()) {
-            return;
-        }
-        static const QRegularExpression illegal(QStringLiteral("[\\\\/:*?\"<>|]"));
-        name.replace(illegal, QStringLiteral("_"));
-        if (!names.contains(name)) {
-            names.append(name);
-        }
-    };
-    add_name(game_name);
-    add_name(game_info.completeBaseName());
-
-    // Exports can live away from the original ROM. Search only the handful of
-    // roots the exporter remembers, and only the two title-derived directory
-    // names, rather than recursively loading every game's native code.
-    for (const QString& root : GameExportDialog::RecompileOutputRoots()) {
-        for (const QString& name : names) {
-            add_cache_layouts(root + QDir::separator() + name +
-                              QStringLiteral("/aot_cache"));
-            add_cache_layouts(root + QDir::separator() + name +
-                              QStringLiteral(".AppDir/usr/bin/aot_cache"));
-            add_cache_layouts(root + QDir::separator() + name +
-                              QStringLiteral(".app/Contents/Resources/aot_cache"));
-        }
-    }
-    candidates.removeDuplicates();
+    candidates.append({
+        base + QStringLiteral("/aot_cache/recompiled"),
+        base + QStringLiteral("/recompiled"),
+    });
 
 #ifdef _WIN32
     const QStringList patterns{QStringLiteral("recompiled_*.dll")};
@@ -7429,18 +7462,9 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
             }
             continue;
         }
-        const auto lookup =
+        const auto fn =
             reinterpret_cast<Core::RecompLookupFn>(lib->resolve("recomp_image_lookup"));
-        const auto set_base =
-            reinterpret_cast<void (*)(u64)>(lib->resolve("recomp_image_set_base"));
-        const auto build_id =
-            reinterpret_cast<Core::RecompBuildIdFn>(lib->resolve("recomp_image_build_id"));
-        const auto text_sha256 = reinterpret_cast<Core::RecompTextHashFn>(
-            lib->resolve("recomp_image_text_sha256"));
-        const auto text_size =
-            reinterpret_cast<Core::RecompTextSizeFn>(lib->resolve("recomp_image_text_size"));
-        if (!lookup || !set_base || !build_id || !text_sha256 || !text_size) {
-            // Some other library that happens to sit in the tree.
+        if (!fn) {
             lib->unload();
             lib->deleteLater();
             if (require_current_abi) {
@@ -7535,125 +7559,114 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
                 break;
             }
         }
-        records.push_back(RecompImage{owner.dirName().toStdString(), lookup, set_base, build_id,
-                                      text_sha256, text_size, 0});
+        auto* set_base =
+            reinterpret_cast<void (*)(u64)>(lib->resolve("recomp_image_set_base"));
+        auto* run_slice = reinterpret_cast<Core::RecompBlockFn>(
+            lib->resolve("recomp_image_run_slice"));
+        if (abi < 4) {
+            run_slice = nullptr;
+        }
+        auto* get_index = reinterpret_cast<int (*)(u64*, u64*, Core::RecompBlockFn**)>(
+            lib->resolve("recomp_image_index"));
+        if (require_current_abi && (!set_base || !get_index || !run_slice)) {
+            lib->unload();
+            lib->deleteLater();
+            discard_found();
+            return refuse_bundle(QStringLiteral("image lacks current base/index/slice exports: %1")
+                                     .arg(image_path));
+        }
+        records.push_back(
+            RecompImage{owner.dirName().toStdString(), fn, set_base, run_slice, get_index, 0,
+                        guard_v2, abi});
     }
 
     if (found.empty()) {
         return 0;
     }
 
-    Core::SetRecompLookup(nullptr);
-    Core::SetRecompBinder(nullptr);
     for (auto* lib : loaded_images) {
         lib->unload();
         lib->deleteLater();
     }
     loaded_images = std::move(found);
     loaded_records = std::move(records);
-    pending_image_bindings.clear();
-    pending_image_binding_count = 0;
 
-    Core::SetRecompBinder([](size_t index, size_t count, const char* module, u64 base,
-                             const u8* build_id, size_t build_id_size,
-                             const u8* text_sha256, size_t text_sha256_size,
-                             u64 text_size) -> bool {
-        const char* module_name = module != nullptr ? module : "?";
-        if (index == 0) {
-            pending_image_bindings.clear();
-            pending_image_binding_count = 0;
-            for (auto& record : loaded_records) {
-                record.base = 0;
-                record.set_base(0);
-            }
-        }
-        const auto reject_batch = [] {
-            pending_image_bindings.clear();
-            pending_image_binding_count = 0;
-            return false;
+    // Kernel module names carry an "nn" prefix that the export directories do
+    // not ("nnrtld" against "rtld"), so try both spellings.
+    Core::SetRecompBaseSetter([](size_t index, const char* module, u64 base) {
+        // Try the name first - it works for rtld - then fall back to load
+        // order. A game's own modules are not named after the files they were
+        // exported from: main is named after the game ("cross2_Release.nss"),
+        // and the others come through as "nnSdk" and "multimedia". Load order
+        // is identical across titles, so position is the dependable key.
+        // Switch load order is rtld, main, subsdk0..subsdk9, sdk. This table had
+        // only four entries {rtld, main, subsdk0, sdk}, which silently mismaps
+        // any title with more than one subsdk: the module at index 3 is subsdk1,
+        // but a 4-entry table hands it the *sdk* image, and every module from
+        // index 4 on gets no image at all.
+        //
+        // a second title loads nine modules. Four were left uncovered and one
+        // was given the wrong image, so most PCs resolved to a neighbouring
+        // module and missed. sdk is still matched by name first (kernel calls it
+        // "nnSdk"), which is what keeps it correct regardless of module count -
+        // it is the only entry whose position depends on how many subsdks a
+        // title happens to have.
+        static const char* kByLoadOrder[] = {
+            "rtld",    "main",    "subsdk0", "subsdk1", "subsdk2", "subsdk3",
+            "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9",
+            "sdk",
         };
-        if (count == 0 || index >= count || index != pending_image_bindings.size() ||
-            (index != 0 && count != pending_image_binding_count) || base == 0) {
-            LOG_ERROR(Frontend,
-                      "Invalid recompiled image batch at index {} (batch {}, available {})",
-                      index, count, loaded_records.size());
-            return reject_batch();
-        }
-        if (index == 0) {
-            pending_image_binding_count = count;
-        }
-        if (build_id == nullptr || build_id_size != Core::RecompBuildIdSize ||
-            text_sha256 == nullptr || text_sha256_size != Core::RecompSha256Size) {
-            LOG_ERROR(Frontend, "Invalid identity while binding recompiled module '{}' (#{})",
-                      module_name, index);
-            return reject_batch();
-        }
 
-        RecompImage* matched = nullptr;
-        for (auto& record : loaded_records) {
-            const u8* candidate_build_id = record.build_id();
-            const u8* candidate_text_sha256 = record.text_sha256();
-            if (candidate_build_id == nullptr || candidate_text_sha256 == nullptr ||
-                record.text_size() != text_size ||
-                !std::equal(build_id, build_id + Core::RecompBuildIdSize, candidate_build_id) ||
-                !std::equal(text_sha256, text_sha256 + Core::RecompSha256Size,
-                            candidate_text_sha256)) {
-                continue;
+        std::string name = module;
+        auto ci_equal = [](const std::string& a, const std::string& b) {
+            return a.size() == b.size() &&
+                   std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                       return std::tolower(static_cast<unsigned char>(x)) ==
+                              std::tolower(static_cast<unsigned char>(y));
+                   });
+        };
+        auto match = [&](const std::string& candidate) -> RecompImage* {
+            for (auto& record : loaded_records) {
+                // Kernel module names ("nnSdk") and export directory names
+                // ("sdk") differ in case as well as the "nn" prefix already
+                // stripped above - a case-sensitive compare here silently
+                // fails and falls through to guessing by load order instead
+                // of the name actually matching.
+                if (ci_equal(record.name, candidate)) {
+                    return &record;
+                }
             }
-            if (matched != nullptr) {
-                LOG_ERROR(Frontend,
-                          "Multiple recompiled images match module '{}' (#{}) identity",
-                          module_name, index);
-                return reject_batch();
+            return nullptr;
+        };
+        RecompImage* record = match(name);
+        if (!record && name.rfind("nn", 0) == 0) {
+            record = match(name.substr(2));
+        }
+        if (!record && index < std::size(kByLoadOrder)) {
+            record = match(kByLoadOrder[index]);
+        }
+        if (record && record->set_base) {
+            // Misses in this module are gaps a re-export can close.
+            Core::RecompGaps::NoteImage(base, record->name);
+            if (record->base == base) {
+                return;
             }
-            matched = &record;
+            record->base = base;
+            record->set_base(base);
+            RebuildOwnerTable();
+            LOG_INFO(Frontend, "Recompiled image for module '{}' (#{}) based at {:#x}", name,
+                     index, base);
+        } else {
+            LOG_WARNING(Frontend, "No recompiled image for module '{}' (#{}, base {:#x})", name,
+                        index, base);
         }
-        if (matched == nullptr) {
-            if (count == 1) {
-                LOG_WARNING(
-                    Frontend,
-                    "No recompiled image matches single module '{}' (text {:#x}, base {:#x})",
-                    module_name, text_size, base);
-                return reject_batch();
-            }
-            LOG_WARNING(Frontend,
-                        "No recompiled image matches module '{}' (#{}, text {:#x}, base {:#x}); "
-                        "using JIT fallback for this NSO",
-                        module_name, index, text_size, base);
-        } else if (std::any_of(pending_image_bindings.begin(), pending_image_bindings.end(),
-                               [matched](const PendingRecompImageBinding& pending) {
-                                   return pending.image == matched;
-                               })) {
-            LOG_ERROR(Frontend,
-                      "Recompiled image matched more than one loaded NSO in the same batch");
-            return reject_batch();
-        }
-
-        pending_image_bindings.push_back(
-            PendingRecompImageBinding{matched, base, index, module_name});
-        if (pending_image_bindings.size() != count) {
-            return true;
-        }
-        for (const PendingRecompImageBinding& pending : pending_image_bindings) {
-            if (pending.image == nullptr) {
-                continue;
-            }
-            pending.image->base = pending.base;
-            pending.image->set_base(pending.base);
-            LOG_INFO(Frontend,
-                     "Build-ID matched recompiled image '{}' for module '{}' (#{}) at {:#x}",
-                     pending.image->name, pending.module_name, pending.index, pending.base);
-        }
-        pending_image_bindings.clear();
-        pending_image_binding_count = 0;
-        return true;
     });
 
-    // Every exported image lookup accepts an absolute PC and subtracts the
-    // base supplied through recomp_image_set_base itself. The dispatcher must
-    // still work out which module owns the PC - the image with the greatest
-    // base that does not exceed it - before asking that image alone. Asking
-    // every image in turn would silently return a different module's block
+    // Every image is keyed by an offset within its own module, so the
+    // dispatcher must first work out which module owns this absolute PC -
+    // the image with the greatest base that does not exceed it - before
+    // reducing to an offset and asking that image alone. Asking every image
+    // in turn (as before) would silently return a different module's block
     // whenever two modules both define something at the same offset, which
     // they always do at offset 0 (every module's entry block). A plain
     // function pointer is required here, so the table has to be reached via
@@ -7687,9 +7700,13 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
                 return e.run_slice ? e.run_slice : block;
             }
         }
-        if (owner) {
-            if (auto* block = owner->lookup(pc)) {
-                return block;
+
+        // Entries are sorted by base, so the owner is the last one at or below
+        // pc and the scan can stop at the first entry above it.
+        int owner_slot = -1;
+        for (int k = 0; k < n; ++k) {
+            if (owner_entries[k].base > pc) {
+                break;
             }
             owner_slot = k;
         }
@@ -7826,7 +7843,6 @@ void GMainWindow::OnLoadRecompiledImage() {
         }
         return;
     }
-    preserve_recompiled_images_for_next_boot_ = true;
 
     // No modal when the load was driven by the environment variable - that path
     // is meant to run unattended.
@@ -8661,15 +8677,9 @@ void GMainWindow::HideMouseCursor() {
 }
 
 void GMainWindow::ShowMouseCursor() {
-    render_window->setCursor(QCursor(Qt::ArrowCursor));
-
-    // Only auto-hide the cursor while actually in fullscreen gameplay.
-    // In windowed/UI mode (for example after F11), keep it visible.
-    if (emu_thread != nullptr && UISettings::values.hide_mouse &&
-        ui->action_Fullscreen->isChecked()) {
+    render_window->unsetCursor();
+    if (emu_thread != nullptr && UISettings::values.hide_mouse) {
         mouse_hide_timer.start();
-    } else {
-        mouse_hide_timer.stop();
     }
 }
 
@@ -8806,9 +8816,6 @@ void GMainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
-
-    // Modal callbacks and queued reloads may still unwind after accepted closure.
-    game_list->ShutdownPopulate();
 
     UpdateUISettings();
     game_list->SaveInterfaceLayout();
@@ -9139,6 +9146,10 @@ void GMainWindow::UpdateThemePalette() {
     }
 #endif
     qApp->setPalette(themePalette);
+    // Publish the resolved state for UI that cannot call CheckDarkMode()
+    // itself (Nextendo dialogs). One extra evaluation per theme application;
+    // theme changes are rare and this path already evaluates it several times.
+    UISettings::g_is_dark_theme.store(CheckDarkMode(), std::memory_order_relaxed);
     AdjustLinkColor();
 }
 
@@ -9333,7 +9344,7 @@ void GMainWindow::SetDiscordEnabled([[maybe_unused]] bool state) {
     discord_rpc->Update();
 }
 
-#ifdef __unix__
+#ifdef __linux__
 void GMainWindow::SetGamemodeEnabled(bool state) {
     if (emulation_running) {
         Common::Linux::SetGamemodeState(state);
@@ -9434,21 +9445,6 @@ static void SetHighDPIAttributes() {
 }
 
 int main(int argc, char* argv[]) {
-    // Packaging-only check: run the real frontend without optional onboarding.
-    // The harness supplies an isolated settings directory, so this cannot mark
-    // a user's first run as complete or overwrite their preferences.
-    const bool verify_startup =
-        argc == 2 && std::string_view{argv[1]} == "--verify-startup";
-    if (verify_startup) {
-        const auto test_config = qgetenv("SUYU_STARTUP_TEST_CONFIG");
-        if (test_config.isEmpty()) {
-            fmt::print(stderr, "Use tools/macos/verify_startup.py for this check.\n");
-            return 2;
-        }
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                           QString::fromUtf8(test_config));
-    }
     std::unique_ptr<QtConfig> config = std::make_unique<QtConfig>();
     bool has_broken_vulkan = false;
     bool is_child = false;
@@ -9468,11 +9464,6 @@ int main(int argc, char* argv[]) {
 #ifdef SUYU_CRASH_DUMPS
     Breakpad::InstallCrashHandler();
 #endif
-
-    if (verify_startup && has_broken_vulkan) {
-        fmt::print(stderr, "Startup verification: Vulkan child process failed.\n");
-        return 1;
-    }
 
     Common::DetachedTasks detached_tasks;
     MicroProfileOnThreadCreate("Frontend");
@@ -9596,7 +9587,7 @@ int main(int argc, char* argv[]) {
 
     // Show mode selector on first launch or when not remembered, unless a mode was requested
     // explicitly for unattended startup or MCP-driven automation.
-    if (!verify_startup) {
+    {
         AppMode active_mode = requested_mode.value_or(ModeSelector::LoadSavedMode());
         QSettings settings;
         const bool remember = settings.value(QStringLiteral("General/RememberMode"), false).toBool();
@@ -9611,48 +9602,6 @@ int main(int argc, char* argv[]) {
 
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, &main_window,
                      &GMainWindow::OnAppFocusStateChanged);
-
-    if (verify_startup) {
-        QTimer::singleShot(5000, &app, [&app, &main_window]() {
-            std::vector<VkDeviceInfo::Record> devices;
-            VkDeviceInfo::PopulateRecords(devices, main_window.windowHandle());
-            QJsonArray device_names;
-            bool has_present_modes = false;
-            for (const auto& device : devices) {
-                device_names.append(QString::fromStdString(device.name));
-                has_present_modes |= !device.vsync_support.empty();
-            }
-            const bool window_exposed = main_window.isVisible() && main_window.windowHandle() &&
-                                        main_window.windowHandle()->isExposed();
-            const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
-            const QString screenshot =
-                QString::fromUtf8(qgetenv("SUYU_STARTUP_SCREENSHOT"));
-            const bool screenshot_saved =
-                !screenshot.isEmpty() && main_window.grab().save(screenshot, "PNG");
-            // closeEvent unloads controller callbacks and HID input devices while
-            // their owners are alive. Exiting the event loop directly skips that
-            // cleanup and leaves Qt children holding destroyed controller mutexes.
-            const bool window_closed = main_window.close();
-            const bool success =
-                cocoa && window_exposed && !devices.empty() && has_present_modes && screenshot_saved &&
-                window_closed;
-            const QJsonObject report{
-                {QStringLiteral("success"), success},
-                {QStringLiteral("qt_platform"), QGuiApplication::platformName()},
-                {QStringLiteral("window_exposed"), window_exposed},
-                {QStringLiteral("vulkan_devices"), device_names},
-                {QStringLiteral("surface_present_modes"), has_present_modes},
-                {QStringLiteral("screenshot_saved"), screenshot_saved},
-                {QStringLiteral("window_closed"), window_closed},
-                {QStringLiteral("games_tested"), false},
-                {QStringLiteral("onboarding_skipped"), true},
-            };
-            const QByteArray json = QJsonDocument(report).toJson(QJsonDocument::Compact);
-            fmt::print("SUYU_STARTUP_CHECK={}\n", json.constData());
-            std::fflush(stdout);
-            app.exit(success ? 0 : 1);
-        });
-    }
 
     int result = app.exec();
     detached_tasks.WaitForAllTasks();

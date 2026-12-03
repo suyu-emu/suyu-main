@@ -416,7 +416,7 @@ struct System::Impl {
             LOG_ERROR(Core, "Failed to find program id for ROM");
         }
 
-        GameSettings::LoadOverrides(program_id, gpu_core->Renderer());
+        GameSettings::LoadOverrides(program_id);
         if (auto room_member = Network::GetRoomMember().lock()) {
             Network::GameInfo game_info;
             game_info.name = name;
@@ -802,6 +802,14 @@ Loader::AppLoader& System::GetAppLoader() {
 
 const Loader::AppLoader& System::GetAppLoader() const {
     return *impl->app_loader;
+}
+
+Loader::AppLoader* System::TryGetAppLoader() {
+    return impl->app_loader.get();
+}
+
+const Loader::AppLoader* System::TryGetAppLoader() const {
+    return impl->app_loader.get();
 }
 
 void System::SetFilesystem(FileSys::VirtualFilesystem vfs) {

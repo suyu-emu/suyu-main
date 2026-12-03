@@ -81,6 +81,9 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                     wait_set = false;
                 }
                 paused_set = true;
+                if (stop_token.stop_requested()) {
+                    break;
+                }
                 pause_event.Wait();
             }
         });
@@ -288,11 +291,12 @@ std::optional<s64> CoreTiming::Advance() {
 void CoreTiming::Reset() {
     paused = true;
     if (timer_thread.joinable()) {
+        // request_stop before Set: otherwise the thread can consume the
+        // wakeup, loop back into Event::Wait, and join() hangs forever
+        // (Catch2 named this as CoreTiming[BasicOrderNoPausing] SIGTERM).
         timer_thread.request_stop();
-    }
-    pause_event.Set();
-    event.Set();
-    if (timer_thread.joinable()) {
+        pause_event.Set();
+        event.Set();
         timer_thread.join();
     }
     has_started = false;

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -51,9 +52,30 @@ u64 TestTimerSpeed(Core::Timing::CoreTiming& core_timing) {
     return end - start;
 }
 
+void ResetCallbackState() {
+    callbacks_ran_flags.reset();
+    delays.fill(0);
+    expected_callback = 0;
+}
+
+// HasPendingEvents stays true until the host timer parks on an empty queue
+// (wait_set). A bare spin can hang CI for CTest's 1500s default.
+bool WaitForTimingIdle(Core::Timing::CoreTiming& core_timing) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (core_timing.HasPendingEvents()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
+
 } // Anonymous namespace
 
 TEST_CASE("CoreTiming[BasicOrder]", "[core]") {
+    ResetCallbackState();
+
     ScopeInit guard;
     auto& core_timing = guard.core_timing;
     std::vector<std::shared_ptr<Core::Timing::EventType>> events{
@@ -63,8 +85,6 @@ TEST_CASE("CoreTiming[BasicOrder]", "[core]") {
         Core::Timing::CreateEvent("callbackD", HostCallbackTemplate<3>),
         Core::Timing::CreateEvent("callbackE", HostCallbackTemplate<4>),
     };
-
-    expected_callback = 0;
 
     core_timing.SyncPause(true);
 
@@ -80,9 +100,7 @@ TEST_CASE("CoreTiming[BasicOrder]", "[core]") {
 
     core_timing.Pause(false); // No need to sync
 
-    while (core_timing.HasPendingEvents())
-        ;
-
+    REQUIRE(WaitForTimingIdle(core_timing));
     REQUIRE(callbacks_ran_flags.all());
 
     for (std::size_t i = 0; i < delays.size(); i++) {
@@ -94,6 +112,8 @@ TEST_CASE("CoreTiming[BasicOrder]", "[core]") {
 }
 
 TEST_CASE("CoreTiming[BasicOrderNoPausing]", "[core]") {
+    ResetCallbackState();
+
     ScopeInit guard;
     auto& core_timing = guard.core_timing;
     std::vector<std::shared_ptr<Core::Timing::EventType>> events{
@@ -106,8 +126,6 @@ TEST_CASE("CoreTiming[BasicOrderNoPausing]", "[core]") {
 
     core_timing.SyncPause(true);
     core_timing.SyncPause(false);
-
-    expected_callback = 0;
 
     const u64 start = core_timing.GetGlobalTimeNs().count();
     const u64 one_micro = 1000U;
@@ -122,9 +140,7 @@ TEST_CASE("CoreTiming[BasicOrderNoPausing]", "[core]") {
     const double scheduling_time = static_cast<double>(end - start);
     const double timer_time = static_cast<double>(TestTimerSpeed(core_timing));
 
-    while (core_timing.HasPendingEvents())
-        ;
-
+    REQUIRE(WaitForTimingIdle(core_timing));
     REQUIRE(callbacks_ran_flags.all());
 
     for (std::size_t i = 0; i < delays.size(); i++) {

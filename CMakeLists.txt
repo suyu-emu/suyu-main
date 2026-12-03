@@ -234,6 +234,14 @@ cmake_dependent_option(ENABLE_LIBUSB "Enable the use of LibUSB" ON "WIN32 OR PLA
 cmake_dependent_option(ENABLE_OPENGL "Enable OpenGL" ON "NOT (WIN32 AND ARCHITECTURE_arm64) AND NOT APPLE" OFF)
 mark_as_advanced(FORCE ENABLE_OPENGL)
 
+set(DRIPPU_NEXTENDO_CLIENT_ID "nxc_evYdYRXj_MWa" CACHE STRING "Nextendo public client for the Apple callback")
+set(DRIPPU_NEXTENDO_LOOPBACK_CLIENT_ID "" CACHE STRING "Nextendo public client for the desktop loopback callback")
+foreach(client_id IN ITEMS DRIPPU_NEXTENDO_CLIENT_ID DRIPPU_NEXTENDO_LOOPBACK_CLIENT_ID)
+    if (${client_id} AND NOT "${${client_id}}" MATCHES "^nxc_[A-Za-z0-9_-]+$")
+        message(FATAL_ERROR "Invalid public client ID in ${client_id}")
+    endif()
+endforeach()
+
 option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
 # A build with no dynamic recompiler in it at all. The CPU then comes
 # entirely from statically recompiled images, and an address none of them
@@ -275,8 +283,9 @@ cmake_dependent_option(YUZU_ROOM "Enable dedicated room functionality" ON "NOT A
 cmake_dependent_option(YUZU_ROOM_STANDALONE "Enable standalone room executable" ON "YUZU_ROOM" OFF)
 
 cmake_dependent_option(YUZU_CMD "Compile the suyu-cli executable" ON "NOT ANDROID" OFF)
-cmake_dependent_option(SUYU_RECOMPILER_CLI "Compile the suyu-recomp AOT tool" ON
-                       "NOT ANDROID" OFF)
+if(NOT ENABLE_SDL3 AND (ENABLE_QT OR YUZU_CMD))
+    message(FATAL_ERROR "SDL3-disabled core builds require ENABLE_QT=OFF and YUZU_CMD=OFF")
+endif()
 
 cmake_dependent_option(YUZU_CRASH_DUMPS "Compile crash dump (Minidump) support" OFF "WIN32 OR PLATFORM_LINUX" OFF)
 
@@ -381,6 +390,9 @@ endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    enable_language(OBJC)
+endif()
 if(IOS)
     enable_language(OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 20)
@@ -428,7 +440,10 @@ set(BUILD_TESTING OFF)
 set(ENABLE_TESTING OFF)
 
 # boost
-set(BOOST_INCLUDE_LIBRARIES algorithm icl pool container heap asio headers process filesystem regex crc variant)
+set(BOOST_INCLUDE_LIBRARIES algorithm icl pool container heap asio headers process filesystem context crc variant)
+if(IOS)
+    list(REMOVE_ITEM BOOST_INCLUDE_LIBRARIES process)
+endif()
 
 AddJsonPackage(boost)
 
@@ -801,10 +816,6 @@ if(SUYU_BUILD_IOS_CORE_PROBE)
     endif()
     set_target_properties(iHorizon PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${IHORIZON_APP_SOURCE}/apple/Info.plist.in")
-endif()
-
-if (SUYU_RECOMPILER_CLI)
-    add_subdirectory(tools/static_recompiler)
 endif()
 
 if (ENABLE_DEBUG_TOOLS)

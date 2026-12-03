@@ -14,7 +14,14 @@ add_library(web_service STATIC
     web_backend.cpp
     web_backend.h
     web_result.h
+    nextendo_api.cpp
+    nextendo_api.h
+    population_scraper_client.cpp
+    population_scraper_client.h
+    mk8d_country_flags.cpp
+    mk8d_country_flags.h
 )
+target_compile_definitions(web_service PRIVATE DRIPPU_NEXTENDO_LOOPBACK_CLIENT_ID="${DRIPPU_NEXTENDO_LOOPBACK_CLIENT_ID}")
 
 create_target_directory_groups(web_service)
 target_include_directories(web_service PUBLIC ${cpp-jwt_SOURCE_DIR}/include)

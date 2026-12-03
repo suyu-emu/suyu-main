@@ -17,13 +17,6 @@ add_executable(suyu
     about_dialog.cpp
     about_dialog.h
     aboutdialog.ui
-    data_dialog.cpp
-    data_dialog.h
-    data_dialog.ui
-    data_widget.ui
-    deps_dialog.cpp
-    deps_dialog.h
-    deps_dialog.ui
     applets/qt_amiibo_settings.cpp
     applets/qt_amiibo_settings.h
     applets/qt_amiibo_settings.ui
@@ -187,10 +180,6 @@ add_executable(suyu
     main.cpp
     main.h
     main.ui
-    migration_dialog.cpp
-    migration_dialog.h
-    migration_worker.cpp
-    migration_worker.h
     multiplayer/chat_room.cpp
     multiplayer/chat_room.h
     multiplayer/chat_room.ui
@@ -217,13 +206,49 @@ add_executable(suyu
     multiplayer/validation.h
     play_time_manager.cpp
     play_time_manager.h
+    nextendo_account_dialog.cpp
+    nextendo_account_dialog.h
+    nextendo_account_page_p.h
+    nextendo_avatar_cache.cpp
+    nextendo_avatar_cache.h
+    nextendo_chat_client.cpp
+    nextendo_chat_client.h
+    nextendo_chat_room.cpp
+    nextendo_chat_room.h
+    nextendo_chat_room.ui
+    nextendo_chat_room_member_delegate.cpp
+    nextendo_chat_room_member_delegate.h
+    nextendo_chat_window.cpp
+    nextendo_chat_window.h
+    nextendo_controller.cpp
+    nextendo_controller.h
+    nextendo_friend_delegate.cpp
+    nextendo_friend_delegate.h
+    nextendo_history_delegate.cpp
+    nextendo_history_delegate.h
+    nextendo_ldn_counts.cpp
+    nextendo_ldn_counts.h
+    nextendo_network_probe.cpp
+    nextendo_network_probe.h
+    nextendo_online_counts.cpp
+    nextendo_online_counts.h
+    nextendo_population_dialog.cpp
+    nextendo_population_dialog.h
+    nextendo_population_history.cpp
+    nextendo_population_history.h
+    nextendo_save_sync.cpp
+    nextendo_save_sync.h
+    nextendo_toast.cpp
+    nextendo_toast.h
     precompiled_headers.h
     qt_common.cpp
     qt_common.h
-    qt_common_compat.cpp
-    ryujinx_dialog.cpp
-    ryujinx_dialog.h
-    ryujinx_dialog.ui
+    ui/nextendo_profile_chip.cpp
+    ui/nextendo_profile_chip.h
+    ui/nextendo_status_cluster.cpp
+    ui/nextendo_status_cluster.h
+    ui/population_bar_chart.cpp
+    ui/population_bar_chart.h
     set_play_time_dialog.cpp
     set_play_time_dialog.h
     set_play_time_dialog.ui
@@ -231,8 +256,6 @@ add_executable(suyu
     startup_checks.h
     uisettings.cpp
     uisettings.h
-    user_data_migration.cpp
-    user_data_migration.h
     util/clickable_label.cpp
     util/clickable_label.h
     util/controller_navigation.cpp
@@ -270,8 +293,6 @@ add_executable(suyu
     programmer_environment.h
     hacker_environment.cpp
     hacker_environment.h
-    social_sidebar.cpp
-    social_sidebar.h
     mods_browser_dialog.cpp
     mods_browser_dialog.h
     nintendo_account.cpp
@@ -284,10 +305,6 @@ add_executable(suyu
     setup_dialog.h
     gamer_environment.cpp
     gamer_environment.h
-    game_library.cpp
-    game_library.h
-    game_card.cpp
-    game_card.h
     suyu.qrc
     suyu.rc
 )
@@ -300,6 +317,18 @@ if (SUYU_CRASH_DUMPS)
 
     target_link_libraries(suyu PRIVATE libbreakpad_client)
     target_compile_definitions(suyu PRIVATE SUYU_CRASH_DUMPS)
+endif()
+
+# Self-update dialog (Help > Check for Updates + startup check). Tied to the
+# update checker: without ENABLE_UPDATE_CHECKER there is nothing to check
+# against, so the dialog - which calls UpdateChecker - is excluded as well.
+if (ENABLE_UPDATE_CHECKER)
+    target_sources(suyu PRIVATE
+        update_dialog.cpp
+        update_dialog.h
+    )
+
+    target_compile_definitions(suyu PRIVATE ENABLE_UPDATE_CHECKER)
 endif()
 
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -407,12 +436,40 @@ target_sources(suyu
         ${THEMES}
 )
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(nxnative_resources
+        "${PROJECT_SOURCE_DIR}/dist/nxnative/export.py"
+        "${PROJECT_SOURCE_DIR}/dist/macos/nxnative/setup.md")
+    set_source_files_properties(${nxnative_resources} PROPERTIES
+        MACOSX_PACKAGE_LOCATION Resources/nxnative)
+    target_sources(suyu PRIVATE ${nxnative_resources})
+    file(GLOB nextendo_runtime LIST_DIRECTORIES false CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/dist/nxnative/nextendo/*")
+    set_source_files_properties(${nextendo_runtime} PROPERTIES
+        MACOSX_PACKAGE_LOCATION Resources/nxnative/nextendo HEADER_FILE_ONLY TRUE)
+    target_sources(suyu PRIVATE ${nextendo_runtime})
+    set_property(SOURCE main.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/dist/nxnative/nextendo")
+    set_property(SOURCE nxnative_export.cpp APPEND PROPERTY COMPILE_DEFINITIONS DRIPPU_NEXTENDO_CLIENT_ID="${DRIPPU_NEXTENDO_CLIENT_ID}")
+elseif (WIN32)
+    target_sources(suyu PRIVATE "${PROJECT_SOURCE_DIR}/dist/nxnative/windows.qrc")
+endif()
+
+if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(suyu PRIVATE nxnative_export.cpp nxnative_export.h)
+endif()
+
 if (APPLE)
     set(MACOSX_ICON "../../dist/suyu.icns")
     set_source_files_properties(${MACOSX_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(suyu PRIVATE ${MACOSX_ICON})
-    set_target_properties(suyu PROPERTIES MACOSX_BUNDLE TRUE)
-    set_target_properties(suyu PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist)
+    set_target_properties(suyu PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist
+        MACOSX_BUNDLE_GUI_IDENTIFIER dev.drippu.emulator
+        MACOSX_BUNDLE_BUNDLE_NAME drippu
+        MACOSX_BUNDLE_BUNDLE_VERSION 0.4.0
+        MACOSX_BUNDLE_SHORT_VERSION_STRING 0.4.0
+        MACOSX_BUNDLE_COPYRIGHT "Copyright 2026 drippu contributors"
+    )
 
     # MOLTENVK_LIBRARY is resolved in externals/CMakeLists.txt, either from the
     # bundled CPM package (YUZU_USE_BUNDLED_MOLTENVK) or an installed MoltenVK.
@@ -445,9 +502,15 @@ target_link_libraries(suyu PRIVATE OpenSSL::Crypto)
 target_link_libraries(suyu PRIVATE Boost::headers glad Qt${QT_MAJOR_VERSION}::Widgets)
 target_link_libraries(suyu PRIVATE Qt${QT_MAJOR_VERSION}::Network)
 target_link_libraries(suyu PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads)
+# For firmware ZIP import (JlCompress::extractDir in main.cpp).
+target_link_libraries(suyu PRIVATE QuaZip::QuaZip)
 
 target_link_libraries(suyu PRIVATE Vulkan::Headers)
-if (NOT WIN32)
+if (PLATFORM_FREEBSD)
+    # Qt6Gui_PRIVATE_INCLUDE_DIRS is empty on FreeBSD even though Qt6::GuiPrivate
+    # exists. Linking the private target is what adds the qpa include path.
+    target_link_libraries(suyu PRIVATE Qt${QT_MAJOR_VERSION}::GuiPrivate)
+elseif (NOT WIN32)
     target_include_directories(suyu PRIVATE ${Qt${QT_MAJOR_VERSION}Gui_PRIVATE_INCLUDE_DIRS})
 endif()
 if (UNIX AND NOT APPLE)
@@ -631,3 +694,38 @@ if (SUYU_USE_PRECOMPILED_HEADERS)
 endif()
 
 create_target_directory_groups(suyu)
+
+if (APPLE)
+    # PR CI smoke: live Qt VulkanRenderWidget WSI + MoltenVK device/swapchain.
+    # frontend_common supplies PlayTimeManager referenced from core's NS services
+    # (same as suyu-cmd / recomp_stack_harness).
+    add_executable(macos_moltenvk_smoke
+        macos_moltenvk_smoke.cpp
+        qt_common.cpp
+        qt_common.h
+    )
+    find_library(QUARTZCORE_LIBRARY QuartzCore REQUIRED)
+    target_link_libraries(macos_moltenvk_smoke PRIVATE
+        common
+        video_core
+        frontend_common
+        Qt${QT_MAJOR_VERSION}::Widgets
+        Vulkan::Headers
+        ${PLATFORM_LIBRARIES}
+        ${QUARTZCORE_LIBRARY}
+    )
+    target_include_directories(macos_moltenvk_smoke PRIVATE
+        ${Qt${QT_MAJOR_VERSION}Gui_PRIVATE_INCLUDE_DIRS}
+    )
+    target_compile_definitions(macos_moltenvk_smoke PRIVATE
+        QT_NO_CAST_FROM_ASCII
+        QT_NO_CAST_TO_ASCII
+    )
+    add_dependencies(macos_moltenvk_smoke suyu)
+    add_custom_command(TARGET macos_moltenvk_smoke POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            $<TARGET_FILE:macos_moltenvk_smoke>
+            $<TARGET_FILE_DIR:suyu>/macos_moltenvk_smoke
+        COMMENT "Install macos_moltenvk_smoke into suyu.app so OpenLibrary sees Frameworks/MoltenVK"
+    )
+endif()

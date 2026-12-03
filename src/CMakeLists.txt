@@ -8,8 +8,7 @@
 include_directories(.)
 
 # Dynarmic
-if ((ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITECTURE_loongarch64)
-    AND NOT YUZU_STATIC_ROOM AND NOT SUYU_NO_JIT)
+if ((ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITECTURE_loongarch64) AND NOT YUZU_STATIC_ROOM)
     add_subdirectory(dynarmic)
     add_library(dynarmic::dynarmic ALIAS dynarmic)
 endif()
@@ -151,42 +150,14 @@ else()
     if (NOT MSVC)
         add_compile_options(
             $<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>)
-        # Apple libc++ needs RTTI for a derived standard exception to match
-        # a base-class catch (for example invalid_argument -> logic_error).
-        if (NOT APPLE)
-            add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
-        endif()
+            $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
+            # Disable RTTI (C++ only)
+            $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     endif()
 
-    add_compile_options(
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=all>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=extra>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=missing-declarations>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=shadow>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=unused>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-attributes>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-invalid-offsetof>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>
-        # Newer GCC releases add false positives to these; keep them as warnings.
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=maybe-uninitialized>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=dangling-reference>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=array-bounds>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=stringop-overflow>)
-
-    if (CXX_CLANG OR CXX_ICC OR CXX_APPLE) # Clang, AppleClang, or Intel C++
-        if (NOT MSVC)
-            add_compile_options(
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=shadow-uncaptured-local>
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=implicit-fallthrough>
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=type-limits>)
-        endif()
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-braced-scalar-init>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-private-field>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-nullability-completeness>)
-    endif()
+    # Shared with the standalone recompiler smoke project so both enforce the
+    # same warnings-as-errors (see src/tests/recompiler/CMakeLists.txt).
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../CMakeModules/StrictWarnings.cmake")
 
     if (ARCHITECTURE_x86_64)
         add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcx16>)
@@ -291,15 +262,7 @@ if (ENABLE_WEB_SERVICE)
     add_subdirectory(web_service)
 endif()
 
-# The preload library reserves the guest address space at a fixed location in
-# the dedicated backend process. It is only needed by (and only linked into)
-# the multiprocess Android executable; the libretro core keeps the dynamic
-# arena, and desktop platforms keep their existing reservation logic.
-if (ANDROID AND NOT SUYU_ANDROID_LIBRETRO)
-    add_subdirectory(preload)
-endif()
-
-if (ANDROID AND NOT SUYU_ANDROID_LIBRETRO)
+if (ANDROID)
     add_subdirectory(android/app/src/main/jni)
     target_include_directories(yuzu-android PRIVATE android/app/src/main)
 endif()
