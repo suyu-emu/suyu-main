@@ -52,11 +52,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev \
-            libxinerama-dev libxcursor-dev libxi-dev libwayland-dev \
-            libxkbcommon-dev libunwind-dev libusb-1.0-0-dev libfuse3-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
-            libswresample-dev zlib1g-dev libssl-dev
+            build-essential pkg-config ninja-build nasm autoconf glslang-tools \
+            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libunwind-dev libusb-1.0-0-dev libssl-dev libfuse3-dev zlib1g-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libzstd-dev liblz4-dev libgl1-mesa-dev \
+            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxfixes-dev libxkbcommon-dev \
+            libxss-dev libxtst-dev \
+            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
+            libegl-dev libdrm-dev libgbm-dev libvulkan-dev
       - name: Install CMake 3.31
         run: |
           V=3.31.6
@@ -90,7 +97,7 @@ jobs:
 
   windows:
     name: Windows x86_64
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +105,10 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          vsversion: '2022'
+          toolset: '14.44'
       - name: Install submodules
         shell: pwsh
         run: |
@@ -105,7 +116,17 @@ jobs:
               -c 'submodule.externals/nxapi.update=none' `
               -c 'submodule.externals/nx-optimizer.update=none' `
               submodule update --init --recursive --depth=1
+      - name: Install Vulkan SDK (glslangValidator)
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
       - name: Configure
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: '1'
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF
       - name: Build
