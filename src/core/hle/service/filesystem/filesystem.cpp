@@ -12,7 +12,6 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
-#include "core/crypto/key_manager.h"
 #include "core/file_sys/bis_factory.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/control_metadata.h"
@@ -22,7 +21,6 @@
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/savedata_factory.h"
 #include "core/file_sys/sdmc_factory.h"
-#include "core/file_sys/ticket_source.h"
 #include "core/file_sys/vfs/vfs.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 #include "core/hle/service/filesystem/filesystem.h"
@@ -698,10 +696,8 @@ FileSys::VirtualDir FileSystemController::GetBCATDirectory(u64 title_id) const {
     return bis_factory->GetBCATDirectory(title_id);
 }
 
-void FileSystemController::SetSystemContentFallback(std::filesystem::path installed_nand,
-                                                   std::filesystem::path package_dir) {
+void FileSystemController::SetSystemContentFallback(std::filesystem::path installed_nand) {
     system_content_fallback = std::move(installed_nand);
-    export_package_dir = std::move(package_dir);
 }
 
 void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool overwrite) {
@@ -772,9 +768,6 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
                 user_registered = std::move(fallback);
             }
         }
-        const auto ticket_source = FileSys::SelectTicketSource(
-            Common::FS::GetSuyuPath(SuyuPath::NANDDir), system_content_fallback,
-            export_package_dir, user_registered != nullptr);
         bis_factory = std::make_unique<FileSys::BISFactory>(
             nand_directory, std::move(load_directory), std::move(dump_directory),
             std::move(system_registered), std::move(user_registered));
@@ -782,11 +775,6 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
                                        bis_factory->GetSystemNANDContents());
         system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::UserNAND,
                                        bis_factory->GetUserNANDContents());
-
-        // Tickets of content installed from NSPs, kept by ContentManager::InstallNSP, so
-        // that content can be decrypted again. Read from the NAND supplying user content,
-        // including a configured external NAND, but never from inside an export package.
-        Core::Crypto::KeyManager::Instance().LoadInstalledTickets(ticket_source, export_package_dir);
     }
 
     if (sdmc_factory == nullptr) {
@@ -802,19 +790,8 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
         LOG_DEBUG(Service_FS, "Initializing ExternalContentProvider with {} configured directories",
                   Settings::values.external_content_dirs.size());
 
-        for (const auto& configured_path : Settings::values.external_content_dirs) {
-            if (!configured_path.empty()) {
-                // Relative folders belong to a portable installation; resolve them against the
-                // executable's folder rather than whatever the working directory happens to be.
-                std::string dir_path = configured_path;
-#ifdef _WIN32
-                // GetExeDirectory only exists on Windows; Android paths are SAF URIs.
-                if (!std::filesystem::path{Common::FS::ToU8String(dir_path)}.is_absolute()) {
-                    dir_path = Common::FS::PathToUTF8String(
-                        Common::FS::GetExeDirectory() /
-                        std::filesystem::path{Common::FS::ToU8String(dir_path)});
-                }
-#endif
+        for (const auto& dir_path : Settings::values.external_content_dirs) {
+            if (!dir_path.empty()) {
                 LOG_DEBUG(Service_FS, "Attempting to open directory: {}", dir_path);
                 auto dir = vfs.OpenDirectory(dir_path, FileSys::OpenMode::Read);
                 if (dir != nullptr) {
@@ -841,38 +818,6 @@ void FileSystemController::CreateFactories(FileSys::VfsFilesystem& vfs, bool ove
 void FileSystemController::Reset() {
     std::scoped_lock lk{registration_lock};
     registrations.clear();
-    baked_aoc.clear();
-}
-
-void FileSystemController::RegisterBakedAoc(u64 title_id, FileSys::VirtualFile romfs) {
-    if (title_id == 0 || !romfs) {
-        return;
-    }
-    baked_aoc.insert_or_assign(title_id, std::move(romfs));
-    LOG_INFO(Service_FS, "Registered baked AOC romfs for title_id={:016X}", title_id);
-}
-
-void FileSystemController::ClearBakedAoc() {
-    baked_aoc.clear();
-}
-
-FileSys::VirtualFile FileSystemController::GetBakedAocRomFS(u64 title_id) const {
-    const auto it = baked_aoc.find(title_id);
-    if (it == baked_aoc.end()) {
-        return nullptr;
-    }
-    return it->second;
-}
-
-std::vector<u64> FileSystemController::ListBakedAocTitleIds() const {
-    std::vector<u64> out;
-    out.reserve(baked_aoc.size());
-    for (const auto& [id, file] : baked_aoc) {
-        if (file) {
-            out.push_back(id);
-        }
-    }
-    return out;
 }
 
 void LoopProcess(Core::System& system) {

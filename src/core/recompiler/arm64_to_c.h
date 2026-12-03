@@ -302,6 +302,13 @@ inline std::string ChainTo(u64 t);
 // instruction, so the forms that lose to the JIT are turned on here.
 inline bool g_translate_all = false;
 
+// The per-module standalone runner: main.c plus the module's text, rodata and
+// data segments bundled beside it, so the translated code can run on its own
+// with no emulator, no game file and no keys. The recompiler's own tests use it
+// with synthetic code. The game exporter turns it off: a game's translated code
+// may only run inside suyu, loaded against the user's own game file and keys.
+inline bool g_emit_standalone_runner = true;
+
 // ABI 6 "FM1": memory helpers that read the host page table directly and fall
 // back to the unchanged ABI 5 helpers for anything else. Off by default; while
 // it is off the emitted text is byte-identical to ABI 5, which
@@ -1194,17 +1201,14 @@ inline bool Translate(u32 i, u64 pc, std::string& out, bool* unhandled = nullptr
         put(buf);
         return false;
     }
-    if ((i & 0xFFFFFC1F) == 0xD65F0000) {
-        const u32 rn = (i >> 5) & 31;
-        put("c->pc=" + Xz(rn) + "; return; /* RET */");
-        return false;
-    }
-    if ((i & 0xFFFFFC1F) == 0xD61F0000) { u32 rn = (i >> 5) & 31; put("c->pc=" + Xz(rn) + "; return; /* BR */"); return false; }
+    if ((i & 0xFFFFFC1F) == 0xD65F0000) { put("c->pc=c->x[30]; return; /* RET */"); return false; }
+    if ((i & 0xFFFFFC1F) == 0xD61F0000) { u32 rn = (i >> 5) & 31; put("c->pc=c->x[" + std::to_string(rn) + "]; return; /* BR */"); return false; }
     if ((i & 0xFFFFFC1F) == 0xD63F0000) {
         u32 rn = (i >> 5) & 31;
-        snprintf(buf, sizeof buf, "{ uint64_t _target=%s; c->x[30]=g_module_base+0x%llxULL; "
-                                  "c->pc=_target; return; } /* BLR */",
-                 Xz(rn).c_str(), (unsigned long long)next);
+        snprintf(buf, sizeof buf,
+                 "{ uint64_t _target=c->x[%u]; c->x[30]=g_module_base+0x%llxULL; "
+                 "c->pc=_target; return; } /* BLR */",
+                 rn, (unsigned long long)next);
         put(buf);
         return false;
     }
@@ -3963,17 +3967,8 @@ inline bool Translate(u32 i, u64 pc, std::string& out, bool* unhandled = nullptr
                 else    s = "{ uint32_t _a=(uint32_t)" + xn + ",_b=(uint32_t)" + xm + "; c->x[" + std::to_string(rd) + "]=(uint64_t)(_b?_a/_b:0); }";
                 break;
             case 3:  // SDIV
-                // A64 defines INT_MIN / -1 as INT_MIN. Guard that case before
-                // C signed division, where the same expression is undefined.
-                if (sf)
-                    s = "{ int64_t _a=(int64_t)" + xn + ",_b=(int64_t)" + xm +
-                        "; c->x[" + std::to_string(rd) +
-                        "]=(uint64_t)(!_b?0:(_a==INT64_MIN&&_b==-1)?_a:_a/_b); }";
-                else
-                    s = "{ int32_t _a=(int32_t)(uint32_t)" + xn +
-                        ",_b=(int32_t)(uint32_t)" + xm + "; c->x[" +
-                        std::to_string(rd) +
-                        "]=(uint64_t)(uint32_t)(!_b?0:(_a==INT32_MIN&&_b==-1)?_a:_a/_b); }";
+                if (sf) s = "{ int64_t _a=(int64_t)" + xn + ",_b=(int64_t)" + xm + "; c->x[" + std::to_string(rd) + "]=(uint64_t)(_b?_a/_b:0); }";
+                else    s = "{ int32_t _a=(int32_t)(uint32_t)" + xn + ",_b=(int32_t)(uint32_t)" + xm + "; c->x[" + std::to_string(rd) + "]=(uint64_t)(uint32_t)(_b?_a/_b:0); }";
                 break;
             case 8:  // LSLV
                 if (sf) s = "{ c->x[" + std::to_string(rd) + "]=" + xn + "<<(" + xm + "&63); }";
@@ -5645,24 +5640,19 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
        << "  set_source_files_properties(${RECOMP_SOURCES} PROPERTIES COMPILE_OPTIONS "
           "\"${_recomp_opt}\")\n"
        << "endif()\n\n"
-       << "if(NOT RECOMP_STATIC_ONLY)\n"
-       << "set(_recomp_exe recompiled)\n"
-       << "if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n"
-       << "  set(_recomp_exe recompiled_exe_" << mod << ")\n"
-       << "endif()\n"
-       << "add_executable(${_recomp_exe} main.c recomp_runtime.c ${RECOMP_SOURCES})\n"
-       << "set_target_properties(${_recomp_exe} PROPERTIES OUTPUT_NAME recompiled)\n"
+       << (g_emit_standalone_runner ? "if(NOT RECOMP_STATIC_ONLY)\n" : "if(FALSE)\n")
+       << "add_executable(recompiled main.c recomp_runtime.c ${RECOMP_SOURCES})\n"
        << "if(RECOMP_JOB_POOL)\n"
-       << "  set_target_properties(${_recomp_exe} PROPERTIES JOB_POOL_COMPILE ${RECOMP_JOB_POOL})\n"
+       << "  set_target_properties(recompiled PROPERTIES JOB_POOL_COMPILE ${RECOMP_JOB_POOL})\n"
        << "endif()\n"
        << "if(EXISTS \"${CMAKE_CURRENT_SOURCE_DIR}/data\")\n"
-       << "  add_custom_command(TARGET ${_recomp_exe} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory"
-          " \"${CMAKE_CURRENT_SOURCE_DIR}/data\" \"$<TARGET_FILE_DIR:${_recomp_exe}>/data\")\n"
+       << "  add_custom_command(TARGET recompiled POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory"
+          " \"${CMAKE_CURRENT_SOURCE_DIR}/data\" \"$<TARGET_FILE_DIR:recompiled>/data\")\n"
        << "endif()\n"
        << "if(SDL2_FOUND)\n"
-       << "  target_compile_definitions(${_recomp_exe} PRIVATE HAVE_SDL2)\n"
-       << "  target_include_directories(${_recomp_exe} PRIVATE ${SDL2_INCLUDE_DIRS})\n"
-       << "  target_link_libraries(${_recomp_exe} ${SDL2_LIBRARIES})\n"
+       << "  target_compile_definitions(recompiled PRIVATE HAVE_SDL2)\n"
+       << "  target_include_directories(recompiled PRIVATE ${SDL2_INCLUDE_DIRS})\n"
+       << "  target_link_libraries(recompiled ${SDL2_LIBRARIES})\n"
        << "  message(STATUS \"SDL2 found — recompiled will open a game window\")\n"
        << "else()\n"
        << "  message(STATUS \"SDL2 not found — running headless (no window)\")\n"
@@ -5887,7 +5877,9 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
     // with them rather than at the top level.
     write("src/recompiled_" + mod + ".c", rc);
     // finish_unit closed each block translation unit before reaching here.
-    write("main.c", mc.str());
+    if (g_emit_standalone_runner) {
+        write("main.c", mc.str());
+    }
     std::string export_text = ex.str();
     if (EmitGuardGen()) {
         // A module moved to another base must be re-verified there: drop back
@@ -5961,8 +5953,9 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
         write("recomp_coverage.json", cov.str());
     }
 
-    // Bundle text/rodata/data as binary blobs so the exe can load them at startup
-    {
+    // Bundle text/rodata/data as binary blobs so the exe can load them at startup.
+    // Only for the standalone runner: nothing else reads them.
+    if (g_emit_standalone_runner) {
         std::string data_subdir = out_dir + "/data";
         make_dir(data_subdir);
         // Always write text.bin
