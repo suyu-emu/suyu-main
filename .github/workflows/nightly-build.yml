@@ -337,7 +337,8 @@ jobs:
             if [ -f "$f" ] && ! grep -q 'boost/variant/variant.hpp' "$f"; then
               printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
             fi
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -GNinja
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja
             cmake --build build --target suyu suyu-cmd -j4
             rm -rf _pkg && mkdir _pkg
             cp build/bin/suyu _pkg/
