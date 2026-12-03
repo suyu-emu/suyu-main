@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
+#include <cstdlib>
 #include "common/logging.h"
 #include "common/random.h"
 #include "common/settings.h"
@@ -12,7 +13,6 @@
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
-#include "core/file_sys/romfs.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
@@ -31,47 +31,6 @@ class Patcher {};
 #endif
 
 namespace Loader {
-
-FileSys::VirtualFile ResolveDeconstructedRomFS(const FileSys::VirtualDir& exefs_dir) {
-    if (exefs_dir == nullptr) {
-        return nullptr;
-    }
-
-    FileSys::VirtualFile romfs = exefs_dir->GetFile("romfs.bin");
-    if (romfs == nullptr) {
-        romfs = exefs_dir->GetFile("romfs");
-    }
-
-    // Restrict the parent lookup to a directory actually named "exefs" so
-    // loading an unrelated loose `main` cannot silently capture neighboring
-    // content from its parent directory.
-    FileSys::VirtualDir layout_root;
-    if (exefs_dir->GetName() == "exefs") {
-        layout_root = exefs_dir->GetParentDirectory();
-    }
-
-    if (romfs == nullptr && layout_root != nullptr) {
-        romfs = layout_root->GetFile("romfs.bin");
-        if (romfs == nullptr) {
-            romfs = layout_root->GetFile("romfs");
-        }
-    }
-    if (romfs != nullptr) {
-        return romfs;
-    }
-
-    FileSys::VirtualDir extracted_romfs = exefs_dir->GetSubdirectory("romfs");
-    if (extracted_romfs == nullptr && layout_root != nullptr) {
-        extracted_romfs = layout_root->GetSubdirectory("romfs");
-    }
-    if (extracted_romfs == nullptr) {
-        return nullptr;
-    }
-
-    LOG_INFO(Loader, "Building RomFS view from extracted directory {}",
-             extracted_romfs->GetFullPath());
-    return FileSys::CreateRomFS(std::move(extracted_romfs));
-}
 
 struct PatchCollection {
     explicit PatchCollection(bool is_application_) : is_application{is_application_} {
@@ -187,21 +146,15 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
         return {ResultStatus::ErrorAlreadyLoaded, {}};
     }
 
+    system.GetFileSystemController().ClearBakedAoc();
+
     if (dir == nullptr) {
         if (file == nullptr) {
             return {ResultStatus::ErrorNullFile, {}};
         }
 
         dir = file->GetContainingDirectory();
-        if (dir == nullptr) {
-            return {ResultStatus::ErrorNullFile, {}};
-        }
     }
-
-    // Keep the original host directory around. PatchExeFS may replace `dir`
-    // with a layered VFS directory that no longer has the host-side parent,
-    // which is where standard extracted layouts keep their sibling RomFS.
-    const FileSys::VirtualDir source_dir = dir;
 
     // Read meta to determine title ID
     FileSys::VirtualFile npdm = dir->GetFile("main.npdm");
@@ -230,7 +183,6 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
     if (result2 != ResultStatus::Success) {
         return {result2, {}};
     }
-    title_id = metadata.GetTitleID();
     metadata.Print();
 
     // Enable NCE only for applications with 39-bit address space.
@@ -313,21 +265,8 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
         }
 
         next_load_addr = *tentative_next_load_addr;
-        modules.insert_or_assign(
-            load_addr,
-            AppLoader::NsoModuleInfo{module, system.GetApplicationProcessBuildID()});
+        modules.insert_or_assign(load_addr, module);
         LOG_DEBUG(Loader, "loaded module {} @ {:#X}", module, load_addr);
-    }
-
-    // LoadModule records each NSO's build ID while loading it. Preserve the
-    // application's main identity in the legacy system-wide slot instead of
-    // leaving it set to whichever library happened to load last.
-    for (const auto& entry : modules) {
-        const auto& module = entry.second;
-        if (module.name == "main") {
-            system.SetApplicationProcessBuildID(module.build_id);
-            break;
-        }
     }
 
     // AppLoader_NCA/NSP/NRO all register a RomFSFactory for their process here;
@@ -341,7 +280,31 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
     // whether romfs.bin is actually present: ReadRomFS below already returns
     // ErrorNoRomFS cleanly when `romfs` is still null, so a title with no
     // bundled RomFS gets a real (if empty) answer instead of a crash.
-    romfs = ResolveDeconstructedRomFS(source_dir);
+    if (dir != nullptr) {
+        romfs = dir->GetFile("romfs.bin");
+        if (romfs == nullptr) {
+            romfs = dir->GetFile("romfs");
+        }
+
+        // Standalone exports dump decrypted AOC next to exefs/ as aoc/<tid>/romfs.bin
+        // so DLC works without NAND or keys. Register those snapshots before the
+        // RomFS factory is created (aoc:u and fsp OpenDataStorageByDataId read them).
+        if (const auto parent = dir->GetParentDirectory()) {
+            if (const auto aoc_dir = parent->GetSubdirectory("aoc")) {
+                for (const auto& sub : aoc_dir->GetSubdirectories()) {
+                    const auto& aoc_dir_name = sub->GetName();
+                    char* end = nullptr;
+                    const u64 tid = std::strtoull(aoc_dir_name.c_str(), &end, 16);
+                    if (end == nullptr || *end != '\0' || tid == 0) {
+                        continue;
+                    }
+                    if (auto rf = sub->GetFile("romfs.bin")) {
+                        system.GetFileSystemController().RegisterBakedAoc(tid, std::move(rf));
+                    }
+                }
+            }
+        }
+    }
     LOG_DEBUG(Loader, "registering romfs factory for pid={} title={:016X} romfs_present={}",
               process.GetProcessId(), metadata.GetTitleID(), romfs != nullptr);
     system.GetFileSystemController().RegisterProcess(
