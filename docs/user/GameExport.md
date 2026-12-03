@@ -1,26 +1,13 @@
 # Exporting a Game
 
 Use **File > Export Game...** to turn a game into its own package. On Windows the
-package is a program you can double-click or launch from Steam, without opening suyu's
-window. The default **Reference** package reads **your own game file**, which suyu decrypts with
-**the keys you installed** from your own Switch - exactly as when you play the game in
-suyu. Without that file and those keys an export does not run.
+package is a program you can double-click or launch from Steam, without opening suyu.
+Exporting reads the game on this computer and writes the package to the output folder
+you choose.
 
-> **An export is a local package, not a suyu release.**
-> Official suyu downloads contain no games, keys or firmware. Reference exports
-> record where your game file is. Optional **Portable** packages copy encrypted game,
-> update and DLC files into the export, bound to the same console's keys; they still
-> require those keys. Neither package type copies keys or firmware. Hybrid and Static
-> exports include code translated from the game (the **Source** format as C).
-> A Source export alone is not playable; compiled exports use suyu's embedded host
-> with your game content and keys. The exporter does not check who owns the game, and nothing about how an
-> export is made shows that it may be shared. Do not upload exports, or logs and dumps
-> made with them, to suyu's release or support channels.
->
-> **Re-export Static and Hybrid packages for v14.0.1.** The graphics defaults and
-> host fixes are embedded in each game's package. Updating suyu alone does not change an existing
-> game executable. Packages made with v0.0.10 or earlier still need regeneration
-> because their older code format is unsupported.
+> **Re-export builds made with v0.0.10 or earlier.** This release uses a new format
+> for pre-compiled code (ABI 5) and refuses older (ABI 4) builds. Re-exporting also
+> fixes the version number, shader cache, firmware and controller handling.
 
 ## Quick steps (Windows)
 
@@ -29,8 +16,7 @@ suyu. Without that file and those keys an export does not run.
    not installed.
 3. Leave **CPU Backend** on **suyu Dynarmic JIT (Baseline)** and **Export Format** on
    **Build**.
-4. Optional: tick **Include transferable shader cache** if you have played the game in
-   suyu. Saves, shader cache and per-game settings are off unless you tick them.
+4. Tick **Include transferable shader cache** if you have played the game in suyu.
 5. Optional: tick **Add to Steam library when the export finishes**.
 6. Click export and wait for the progress bar to finish.
 7. Open the package folder and run the game's `.exe` (or `launch.bat`).
@@ -64,33 +50,14 @@ The dialog also shows a coverage line for the selected game, for example whether
 AOT looks safe to try, or how much code still needs Hybrid's JIT fallback. Playing a
 Hybrid export records any code that still needed the JIT, so re-exporting the same game
 later can cover more of it. **Import / Export coverage file** lets players share this
-information. A shared coverage file is execution metadata: the game's title ID, module
-build IDs, code offsets and counts, and how many unsupported instructions were seen. No
-raw instruction bytes, module names, file paths or free text are included, and suyu
-refuses a file with any other field. Older coverage files can still be imported; the
-instruction encodings in them are dropped. The coverage line says "at least" for
-unsupported instructions once imported files are merged, because shared files carry the
-count but not the instructions themselves. Hybrid remains the choice when static won't
-run a game.
+information; the file only holds module IDs, code offsets and counts, no game code.
+Hybrid remains the choice when static won't run a game.
 
 ## Select an export format
 
-- **Build** is the default on Windows. It produces a program that starts your game
-  file with your keys; it does not contain the game. The Hybrid
+- **Build** is the default on Windows. It produces a standalone program. The Hybrid
   and static backends compile the generated code, which needs CMake and a C compiler
   and can take a long time for large games.
-
-  The Windows download now includes an **export-build-kit** folder. Keep it beside
-  `suyu.exe`; it supplies the matched host objects and libraries needed to link a
-  game, without a suyu source checkout. Install the x64 Visual Studio C++ Build Tools
-  with a Windows SDK and CMake/Ninja. LLVM/Clang is optional. The kit uses the default
-  AOT features; disabling them through environment overrides requires a configured
-  source build.
-
-  Hybrid can leave a module to JIT if it fails to compile or exceeds Windows binary
-  size limits. The completion result and package manifest identify those modules.
-  Generated source files for a failed module do not cause it to be linked again.
-  Strict AOT stops on these failures instead of silently switching to JIT.
 
   On Windows, the game code runs faster when LLVM/Clang is installed, because the
   export then compiles it with clang-cl instead of Microsoft's compiler (it also
@@ -101,17 +68,14 @@ run a game.
   particular `clang-cl.exe`, set `SUYU_CLANG_CL` to its path; to use Microsoft's
   compiler anyway, set `SUYU_RECOMP_COMPILER=msvc`.
 
-- **Source (developers)** writes the generated C project, its `CMakeLists.txt` and a
-  build script, and stops there. It does not include a compiled program, so the result
-  is not playable; it is for compiling elsewhere or inspecting the generated code. This
-  is the only format for Linux and macOS. The generated C is translated from the game's
-  code, so a Source export is game-derived, but it carries none of the game's own files
-  (no modules, data segments, ExeFS or RomFS). It builds only libraries that suyu loads
-  alongside your game file; there is no standalone program to build from it.
+- **Source** writes the generated C project, its `CMakeLists.txt` and a build script,
+  and stops there. It does not include a compiled program. This is the only format for
+  Linux and macOS.
 
 While exporting, the progress bar follows the real work. The status line shows what
-is happening, for example "Compiling 312/940 files (main)". During some setup steps
-the bar pauses while the status line keeps updating.
+is happening, for example "Compiling 312/940 files (main)" or "Copying game data:
+X of Y MB". During some setup steps the bar pauses while the status line keeps
+updating.
 
 The **Full code scan** option is hidden; it would not change the generated code.
 For Hybrid, **Allow Dynarmic fallback if a module fails to recompile** lets the
@@ -152,65 +116,27 @@ The default output folder is:
 
 Keep the path short. Very long output paths can break the build; the dialog warns you.
 
-Each export is built in a hidden `.suyu-export-<id>` folder beside the package and
-only becomes the package once it is complete and has passed a content check. If the
-export fails or stops, that folder is removed and nothing else is touched. An export is
-never merged into an existing folder. If a folder with the package's name already
-exists, suyu asks first:
-
-- **Save as New Folder** writes the new export to `<name> (2)` and leaves the old one.
-- **Replace (Keep Old as Backup)**, offered only for an earlier export, renames the old
-  folder to `<name>.previous-<date>` - saves played from it included - and puts the new
-  export in its place. The backup is never deleted for you.
-
 ## What goes into the package
 
-**Always:**
-
-- `user/config/game-source.ini`: where your game file (or extracted folder) is. The
-  program reads the game from there every time it starts. If you move the game file,
-  export again.
-- On Windows, the program: for the Dynarmic JIT a copy of suyu's command-line
-  frontend, for Build exports of Hybrid and static the code translated from the game,
-  linked with suyu's backend. Source exports keep the generated C project in
-  `aot_cache/` instead.
-- A copy of your suyu settings, taken from one fixed list: graphics, CPU, audio,
-  system and applet settings. Debug and unsafe settings, folder paths, input and output
-  devices, the console name, the selected user, web service credentials and everything
-  else stay behind.
-- `LICENSES/`: suyu's license, notices for the runtime libraries, and `SOURCE.txt`
-  naming the suyu revision the program was built from and where its source is
-  published. The game material is not suyu's and is not covered by those licenses.
-- `export-package.json`, which records what the package holds (title ID, backend,
-  format, which optional data was included) and that it needs your game file and keys.
+**Always:** the game data needed to run, and a copy of your suyu settings: graphics,
+CPU, audio, system and applet settings. Debug and unsafe settings, folder paths, input
+devices and personal data are left out.
 
 **Optional** (needs a game whose title ID suyu can read, such as one chosen **From
-Library** or an extracted folder with a `main.npdm`), off unless ticked:
+Library**):
 
-- **Include save data for this game**: only this game's save folders.
+- **Include save data for this game**.
 - **Include transferable shader cache**. Shaders your GPU has already built are
   reused, so the game stutters less the first time you play. On the Mario Kart 8
-  Deluxe JIT package this removed a 5-second freeze at race start. A shader cache is
-  built from the game's shaders, so it stays with this local package.
+  Deluxe JIT package this removed a 5-second freeze at race start.
 - **Include custom game configuration**. The game's own settings from suyu are added
-  on top of your global settings, taken from the same fixed list. The settings file
-  itself is not copied.
+  on top of your global settings.
 
-What was not ticked is not in the package, even when an earlier export had it.
+Ticking these boxes now reliably includes save data, shader cache and per-game settings
+in the package. Older exports could leave them out even when the box was ticked;
+re-export if that happened to you.
 
-**Never:** game files (ExeFS, RomFS, NSP, XCI or NCA), keys or firmware. See the next
-section.
-
-### Exporting from an extracted folder
-
-An export from an extracted folder reads that folder each time it starts, so keep it
-where it is. It may hold only what a game's ExeFS holds: the modules `rtld`,
-`main`, `sdk` and `subsdk0` to `subsdk9`, `main.npdm`, `romfs.bin` (or `romfs`),
-`control.nca`, `control.nacp` and `icon_<Language>.dat`. Each is checked for its
-format. Anything else - notes, key files, firmware, shortcuts or links - stops the export
-and names the file; move it out and export again. Subfolders and `desktop.ini`,
-`Thumbs.db` and `.DS_Store` are ignored. A `main.npdm` belonging to another title is
-refused.
+**Never:** keys or firmware. See the next section.
 
 ## Keys and firmware
 
@@ -219,29 +145,6 @@ Exported games read keys and firmware from the suyu installed on the same comput
 - Windows: `%APPDATA%\suyu\keys` and `%APPDATA%\suyu\nand`.
 - A portable suyu: its `user\` folder.
 - A custom NAND folder set in suyu is honoured.
-
-suyu never copies keys or firmware into a package, never generates them and never
-downloads them; it only reads the key files you install. A location that would lead
-back into the package itself is ignored, and an export refuses to start if firmware has
-been placed in its own `user\nand` folder: firmware comes only from the installed suyu.
-Updates are read from those installed in suyu (**Install Update File...**) or from the
-game file itself; an export that would need an update from anywhere else asks you to
-install it first.
-
-What is needed when:
-
-|           |            At export time            |              When the exported game runs               |
-|-----------|--------------------------------------|--------------------------------------------------------|
-| Game file | Yes, to read and translate it        | Yes, every time; the package has no game data          |
-| Keys      | Yes, for encrypted game files        | Yes, from the installed suyu, to decrypt the game file |
-| Firmware  | No (suyu warns if none is installed) | From the installed suyu; some screens need it          |
-
-Keys that decrypt a game, and hashes or checks that match a game's content, do not show
-who owns the game or that it may be shared.
-
-A portable suyu - `suyu.exe` with a `user\` folder you have added keys and firmware to -
-is your own installation. Leave that data in place; a populated portable folder is not
-an official suyu download and should not be shared as one.
 
 Before exporting, suyu warns if no firmware is installed.
 
@@ -317,6 +220,4 @@ to the game's `.exe`.
 - Exports check that the game code and game data come from the same version, but this
   can't catch every mismatch. Test a package before relying on it.
 - Standalone `.nca` exports stop when an installed update changes RomFS.
-- A repeat export always builds from scratch; it no longer reuses generated code left
-  in an earlier package.
 
