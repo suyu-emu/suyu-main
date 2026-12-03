@@ -107,12 +107,18 @@ jobs:
           done
 
           echo "Applied $COUNT shared-code commits; skipped $SKIPPED docs/branding commits."
-          # Drop any drippu workflow changes that came along with shared commits;
-          # suyu-main keeps its own CI so the backport token never has to push
-          # workflow files and the PR stays focused on emulator code.
-          git checkout mk8-recomp -- .github/workflows 2>/dev/null || true
+          # Drop every drippu-exclusive file that rode along with shared commits.
+          # git rm removes files drippu ADDED (checkout alone cannot delete new
+          # files); the checkout then restores suyu-main's own version. This
+          # keeps README/docs/branding/workflows/tooling out of the backport PR
+          # and avoids the bot pushing workflow files it does not own.
+          EXCLUDED="README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md CHANGELOG.md docs branding .github/ISSUE_TEMPLATE .github/workflows .cursor .qlty tools/nup PROVENANCE.md"
+          for p in $EXCLUDED; do
+            git rm -rf --ignore-unmatch --quiet "$p" 2>/dev/null || true
+            git checkout mk8-recomp -- "$p" 2>/dev/null || true
+          done
           git add -A
-          git commit -m "Exclude drippu workflow changes from backport" --allow-empty >/dev/null || true
+          git commit -m "Exclude drippu-exclusive docs/branding/tooling from backport" --allow-empty >/dev/null || true
           # Record the last processed drippu commit so next month only takes newer ones.
           echo "$LAST" > .backport-last-commit
           git add .backport-last-commit
