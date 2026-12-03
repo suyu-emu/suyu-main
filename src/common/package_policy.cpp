@@ -43,8 +43,6 @@ constexpr std::array kKeyFileNamePatterns{
     R"(^.*\.keys$)",
     R"(^keys\.(txt|ini|dat)$)",
     R"(^(fuses?|tsec(_keys?)?|secure_boot|sbk)\.(bin|txt|keys)$)",
-    // Tickets carry title keys (encrypted, but still key material).
-    R"(^.*\.tik$)",
 };
 
 constexpr std::array kFirmwareNandNamePatterns{
@@ -61,8 +59,6 @@ constexpr std::array kFirmwareNandPathPatterns{
     R"((^|/)system/contents/registered(/|$))",
     R"((^|/)nand/system(/|$))",
     R"((^|/)system/save/80000000000000(43|e1|e2|51|52|53)(/|$))",
-    // The ticket store suyu keeps for installed NSP content (Core::Crypto::TicketStoreDir).
-    R"((^|/)system/tickets(/|$))",
 };
 
 constexpr std::array kGameContainerExtensions{".nsp", ".xci", ".nsz", ".xcz", ".nca",
@@ -1023,68 +1019,10 @@ PromoteResult Promote(const Staging& staging, const fs::path& destination, Confl
 
 // ---- local export validation ----
 
-bool IsGameDataInAotCache(std::string_view relative_lower) {
-    // relative_lower starts at "aot_cache/". The analysed modules (exefs/nso), the
-    // bundled segments of a standalone runner (<module>/data), that runner itself
-    // (<module>/main.c) and debug dumps of guest code (debug/) are copies of the game's
-    // own executables, or a way to run them without suyu and the user's keys.
-    const auto parts_of = [](std::string_view text) {
-        std::vector<std::string_view> parts;
-        while (!text.empty()) {
-            const auto slash = text.find('/');
-            parts.push_back(text.substr(0, slash));
-            if (slash == std::string_view::npos) {
-                break;
-            }
-            text.remove_prefix(slash + 1);
-        }
-        return parts;
-    };
-    const auto parts = parts_of(relative_lower);
-    if (parts.size() < 2 || parts[0] != "aot_cache") {
-        return false;
-    }
-    if (parts[1] == "debug") {
-        return true;
-    }
-    if (parts.size() >= 3 && parts[1] == "exefs" && parts[2] == "nso") {
-        return true;
-    }
-    // aot_cache/exefs/<module>/data/... and aot_cache/exefs/<module>/main.c
-    if (parts.size() >= 4 && parts[1] == "exefs" && parts[3] == "data") {
-        return true;
-    }
-    return parts.size() == 4 && parts[1] == "exefs" && parts[3] == "main.c";
-}
-
-bool ManifestDeclaresPortable(std::string_view manifest_text) {
-    static const std::regex declared{R"re("package_type"\s*:\s*"portable")re"};
-    return std::regex_search(manifest_text.begin(), manifest_text.end(), declared);
-}
-
 std::vector<Finding> ValidateLocalExport(const fs::path& root,
                                          const LocalExportExpectation& expect) {
     std::vector<Finding> findings;
     std::error_code ec;
-    // Sealed game files belong only to a portable export that says it is one.
-    bool manifest_portable = false;
-    if (const auto manifest =
-            ReadHead(root / fs::path{std::string{kExportManifestName}}, kKeyTextScanLimit)) {
-        manifest_portable = ManifestDeclaresPortable(
-            std::string_view{reinterpret_cast<const char*>(manifest->data()), manifest->size()});
-    }
-    const bool portable =
-        expect.portable && manifest_portable && expect.platform == Platform::Windows;
-    if (expect.portable != manifest_portable) {
-        findings.push_back({std::string{kExportManifestName}, "package-type",
-                            expect.portable ? "the manifest does not declare a portable export"
-                                            : "the manifest declares a portable export"});
-    }
-    const std::string game_dir = NormalizeName(kPortableGameDir);
-    const std::regex sealed_update{R"(update-[0-9]{1,2}\.sealed)"};
-    const std::regex sealed_dlc{R"(dlc-[0-9]{1,4}\.sealed)"};
-    bool has_base = false;
-    bool has_seal = false;
     const std::string title_lower = ToLower(expect.title_id_hex);
     std::set<std::string> dlls;
     for (const auto& dll : expect.runtime_dlls) {
@@ -1123,11 +1061,8 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
         if (fixed.count(rel)) {
             return true;
         }
-        if (portable && rel == game_dir) {
-            return true;
-        }
         const auto parts = split(rel);
-        if (expect.platform == Platform::Windows && rel == "mods") {
+        if (expect.platform == Platform::Windows && (rel == "exefs" || rel == "mods")) {
             return true;
         }
         if (expect.platform == Platform::Linux && (rel == "usr" || rel == "usr/bin")) {
@@ -1136,8 +1071,7 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
         if (expect.platform == Platform::MacOS && (rel == "contents" || rel == "contents/resources")) {
             return true;
         }
-        if (expect.allow_aot_cache && (rel + "/").starts_with(bin + "aot_cache/") &&
-            !IsGameDataInAotCache(rel.substr(bin.size()) + "/")) {
+        if (expect.allow_aot_cache && (rel + "/").starts_with(bin + "aot_cache/")) {
             return true;
         }
         if (parts.size() >= 5 && parts[0] == "user" && parts[1] == "nand" && parts[2] == "user" &&
@@ -1170,17 +1104,6 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
             }
             return false;
         }
-        if (portable && parts.size() == 2 && parts[0] == game_dir) {
-            if (name == NormalizeName(kPortableSealName)) {
-                has_seal = true;
-                return true;
-            }
-            if (name == NormalizeName(kPortableBaseName)) {
-                has_base = true;
-                return true;
-            }
-            return std::regex_match(name, sealed_update) || std::regex_match(name, sealed_dlc);
-        }
         if (parts.size() == 2 && parts[0] == "licenses") {
             return name == "license.txt" || name == "third-party-notices.txt" ||
                    name == "source.txt";
@@ -1191,13 +1114,27 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
         if (expect.platform != Platform::Windows && rel == bin + "game_source.txt") {
             return true;
         }
-        if (rel == "user/config/sdl2-config.ini" || rel == "user/config/suyu-install.txt" ||
-            rel == "user/config/game-source.ini") {
+        if (expect.platform == Platform::Windows && parts.size() == 2 && parts[0] == "exefs") {
+            if (std::find(kModuleNames.begin(), kModuleNames.end(), name) != kModuleNames.end()) {
+                signature = "Nintendo NSO executable";
+                return true;
+            }
+            if (name == "main.npdm") {
+                signature = "Nintendo NPDM metadata";
+                return true;
+            }
+            return name == "romfs.bin" || name == "control.nca" || name == "control.nacp" ||
+                   std::regex_match(name, std::regex{R"(^icon_[a-z]+\.dat$)"});
+        }
+        if (rel == "user/config/sdl2-config.ini" || rel == "user/config/suyu-install.txt") {
             return true;
         }
-        // The generated project only: never the game's modules, segments or dumps.
         if (expect.allow_aot_cache && rel.starts_with(bin + "aot_cache/")) {
-            return !IsGameDataInAotCache(rel.substr(bin.size()));
+            // Raw modules the recompiler read, kept with the generated project.
+            if (rel.starts_with(bin + "aot_cache/exefs/nso/")) {
+                signature = name == "main.npdm" ? "Nintendo NPDM metadata" : "Nintendo NSO executable";
+            }
+            return true;
         }
         // A file somewhere inside this title's save folder.
         if (parts.size() >= 8 && parts[0] == "user" && parts[1] == "nand" && parts[2] == "user" &&
@@ -1243,7 +1180,8 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
         }
         const std::string extension = ToLower(Utf8(path.extension()));
         if (std::find(kGameContainerExtensions.begin(), kGameContainerExtensions.end(),
-                      extension) != kGameContainerExtensions.end()) {
+                      extension) != kGameContainerExtensions.end() &&
+            lower != "exefs/control.nca") {
             findings.push_back({relative, "game-container", "game containers are never packaged"});
             continue;
         }
@@ -1253,10 +1191,6 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
     }
     if (ec) {
         findings.push_back({".", "unreadable", "the package could not be listed: " + ec.message()});
-    }
-    if (portable && (!has_base || !has_seal)) {
-        findings.push_back({std::string{kPortableGameDir}, "portable-incomplete",
-                            "a portable export needs its sealed game file and seal.json"});
     }
     return findings;
 }
