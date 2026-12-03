@@ -6,9 +6,6 @@
 
 # Build directory
 /[Bb]uild*/
-
-# Export Game output in a source checkout: generated game code and game data, never committed
-/exports/
 doc-build/
 AppDir/
 uruntime
@@ -63,6 +60,10 @@ Thumbs.db
 eden-windows-msvc
 artifacts
 *.AppImage*
+*.jks
+*.keystore
+*.p12
+*.pfx
 /install*
 vulkansdk*.exe
 *.tar.zst
@@ -86,13 +87,3 @@ vcpkg_installed/
 /smash_test.png
 /smash_test3.png
 /search_results.csv
-
-# Local, machine-specific CMake presets
-CMakeUserPresets.json
-
-# Local Android build logs (dev machine only)
-src/android/build-log.txt
-src/android/build-exit.txt
-src/android/deps-log.txt
-src/android/kotlin-log.txt
-src/android/recomp-compile-cmd.txt
