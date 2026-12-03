@@ -217,11 +217,75 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
-      - name: Build libretro core
+          fetch-depth: 0
+      - name: Install submodules
+        shell: bash
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -GNinja
-          cmake --build build --parallel 2
+          git -c submodule."externals/nxdumptool".update=none \
+              -c submodule."externals/nxapi".update=none \
+              -c submodule."externals/nx-optimizer".update=none \
+              submodule update --init --recursive --depth=1
+      - name: Install dependencies (Linux)
+        if: startsWith(matrix.platform, 'linux')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build nasm autoconf glslang-tools \
+            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libusb-1.0-0-dev libssl-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libzstd-dev liblz4-dev libgl1-mesa-dev \
+            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxkbcommon-dev libxss-dev libxtst-dev \
+            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
+            libegl-dev libdrm-dev libgbm-dev libvulkan-dev
+          V=3.31.6
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-$(uname -m).tar.gz"
+          sudo mkdir -p /opt/cmake
+          sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.platform == 'windows'
+        with:
+          vsversion: '2022'
+          toolset: '14.44'
+      - name: Install dependencies (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Install dependencies (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          brew update
+          brew install cmake ninja pkgconf boost ffmpeg sdl3 libusb enet glslang nasm
+      - name: Configure
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          extra=()
+          case '${{ matrix.platform }}' in
+            linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
+            macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
+                           "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
+          esac
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_TESTS=OFF \
+            -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_BUILD_LIBRETRO_CORE=ON "${extra[@]}"
+      - name: Build
+        shell: bash
+        run: cmake --build build --target suyu_libretro
       - name: Collect
         shell: bash
         run: |
@@ -233,9 +297,46 @@ jobs:
           path: _pkg/*
           if-no-files-found: warn
 
+  freebsd:
+    name: FreeBSD
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Init submodules
+        run: |
+          git -c submodule."externals/nxdumptool".update=none \
+              -c submodule."externals/nxapi".update=none \
+              -c submodule."externals/nx-optimizer".update=none \
+              submodule update --init --recursive --depth=1
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y cmake ninja qt6-base qt6-multimedia openssl pulseaudio \
+              vulkan-headers pkgconf libX11 libXext libXrandr wayland \
+              wayland-protocols libdecor mesa-libs evdev-proto glslang ffmpeg boost-all
+          run: |
+            f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
+            if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
+              printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
+            fi
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -GNinja
+            cmake --build build --target suyu suyu-cmd -j4
+            rm -rf _pkg && mkdir _pkg
+            cp build/bin/suyu _pkg/
+            cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
+            tar -czf suyu-nightly-freebsd-x64.tar.gz -C _pkg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-freebsd
+          path: suyu-nightly-freebsd-x64.tar.gz
+          if-no-files-found: warn
+
   publish:
     name: Publish Nightly
-    needs: [linux, windows, macos, android, libretro]
+    needs: [linux, windows, macos, android, libretro, freebsd]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -255,5 +356,5 @@ jobs:
           if [ "$EXISTS" -eq 1 ]; then
             gh release upload nightly out/* --clobber --repo "${{ github.repository }}"
           else
-            gh release create nightly out/* --prerelease --title "Nightly Build" --notes "Automated nightly build from the latest commit (all platforms: Linux x86_64/arm64, Windows, macOS arm64, Android, libretro)." --repo "${{ github.repository }}"
+            gh release create nightly out/* --prerelease --title "Nightly Build" --notes "Automated nightly build from the latest commit. Platforms: Linux x86_64/arm64, Windows, macOS arm64, FreeBSD, Android, libretro." --repo "${{ github.repository }}"
           fi
