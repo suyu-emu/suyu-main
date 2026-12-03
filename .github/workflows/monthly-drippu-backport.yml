@@ -63,7 +63,9 @@ jobs:
             git checkout mk8-recomp -- "$p" 2>/dev/null || git rm -rf --ignore-unmatch "$p" 2>/dev/null || true
           done
           git add -A
-          git commit --amend --no-edit || echo "Nothing to amend"
+          # Always leave at least one commit ahead of mk8-recomp so the draft
+          # PR can be created even when drippu has no new shared code.
+          git commit --allow-empty -m "Monthly Drippu Backport ($(date -u +%Y-%m))"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Push backport branch
