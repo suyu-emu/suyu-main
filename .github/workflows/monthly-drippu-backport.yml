@@ -1,9 +1,10 @@
 name: Monthly Drippu Backport
 
-# Runs on the 1st of every month at 03:00 UTC. Pulls the exact commits from the
-# drippu repository into a dedicated branch on this repo and opens a DRAFT PR.
-# The PR is never auto-merged. Drippu-exclusive docs/branding/tooling are
-# ignored so only shared emulator code is proposed for backport.
+# Runs on the 1st of every month at 03:00 UTC. Cherry-picks every drippu-only
+# commit (commits that exist in drippu's main but not in suyu-main's default
+# branch) into a dedicated branch, skipping docs/branding/readme-only commits.
+# Opens a DRAFT PR that is never auto-merged. A marker file records the last
+# processed drippu commit so subsequent runs only pick up newer commits.
 on:
   schedule:
     - cron: '0 3 1 * *'
@@ -21,7 +22,7 @@ jobs:
   backport:
     name: Create Monthly Drippu Backport
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Checkout suyu-main (default branch)
         uses: actions/checkout@v4
@@ -40,33 +41,77 @@ jobs:
           git remote add drippu https://github.com/suyu-emu/drippu.git
           git fetch drippu main --no-tags
 
-      - name: Create backport branch with drippu commits
-        id: merge
+      - name: Cherry-pick drippu-exclusive commits
+        id: backport
         run: |
-          # Reset the branch to the current suyu-main default branch each month.
+          set -u
+          # Start a fresh backport branch from the current suyu-main default branch.
           git checkout -B drippu-backport mk8-recomp
-          # Merge the exact drippu commits (preserves drippu history in the branch).
-          # -X theirs auto-resolves content conflicts in favour of drippu's code.
-          git merge --no-ff --no-edit -X theirs drippu/main || {
-            echo "Remaining conflicts; taking drippu versions for conflicted files only."
-            for f in $(git diff --name-only --diff-filter=U); do
-              git checkout --theirs -- "$f" || rm -f "$f"
-            done
-            git add -A
-          }
-          # Ignore drippu-exclusive docs/branding/tooling: restore suyu-main's
-          # versions (or remove them) so they never enter the backport PR.
-          for p in \
-            README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md \
-            docs branding .github/ISSUE_TEMPLATE .cursor .qlty \
-            tools/nup PROVENANCE.md; do
-            git checkout mk8-recomp -- "$p" 2>/dev/null || git rm -rf --ignore-unmatch "$p" 2>/dev/null || true
+
+          # Determine where to start: marker from a previous backport, otherwise
+          # the merge-base (the point where drippu forked from suyu).
+          BASE=$(git merge-base mk8-recomp drippu/main)
+          START="$BASE"
+          if git fetch origin drippu-backport --no-tags 2>/dev/null && \
+             git cat-file -e FETCH_HEAD:.backport-last-commit 2>/dev/null; then
+            MARKED=$(git show FETCH_HEAD:.backport-last-commit | tr -d '\r\n')
+            if [ -n "$MARKED" ] && git cat-file -e "$MARKED^{commit}" 2>/dev/null; then
+              START="$MARKED"
+            fi
+          fi
+          echo "Backport start: $START (merge-base: $BASE)"
+          echo "start=$START" >> "$GITHUB_OUTPUT"
+
+          # Collect drippu-only commits after START, oldest first.
+          COMMITS=$(git log --reverse --format=%H "$START..drippu/main")
+          COUNT=0
+          SKIPPED=0
+          LAST="$START"
+
+          for c in $COMMITS; do
+            LAST="$c"
+            # Determine whether this commit touches any shared code path.
+            SHARED=""
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                *.md|docs/*|branding/*|.github/ISSUE_TEMPLATE/*|.github/workflows/*|.cursor/*|.qlty/*|tools/nup/*)
+                  ;;
+                *)
+                  SHARED="yes"
+                  ;;
+              esac
+            done < <(git diff-tree --no-commit-id --name-only -r "$c")
+
+            if [ -z "$SHARED" ]; then
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
+
+            SUBJECT=$(git log -1 --format=%s "$c")
+            if git cherry-pick --no-commit "$c" >/dev/null 2>&1; then
+              git add -A
+              git commit -m "Backport: $SUBJECT" -m "drippu-commit: $c" --allow-empty >/dev/null
+              COUNT=$((COUNT + 1))
+            else
+              echo "Conflicts for $c ($SUBJECT); taking drippu versions for conflicted files."
+              for cf in $(git diff --name-only --diff-filter=U); do
+                git checkout --theirs -- "$cf" 2>/dev/null || git rm -f -- "$cf" 2>/dev/null || true
+              done
+              git add -A
+              git commit -m "Backport: $SUBJECT" -m "drippu-commit: $c" --allow-empty >/dev/null || true
+              git cherry-pick --quit 2>/dev/null || true
+              COUNT=$((COUNT + 1))
+            fi
           done
-          git add -A
-          # Always leave at least one commit ahead of mk8-recomp so the draft
-          # PR can be created even when drippu has no new shared code.
-          git commit --allow-empty -m "Monthly Drippu Backport ($(date -u +%Y-%m))"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          echo "Applied $COUNT shared-code commits; skipped $SKIPPED docs/branding commits."
+          # Record the last processed drippu commit so next month only takes newer ones.
+          echo "$LAST" > .backport-last-commit
+          git add .backport-last-commit
+          git commit -m "Mark drippu backport through $LAST" --allow-empty >/dev/null
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "last=$LAST" >> "$GITHUB_OUTPUT"
 
       - name: Push backport branch
         run: git push --force origin drippu-backport
@@ -76,11 +121,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TITLE="Monthly Drippu Backport"
-          BODY="Automated monthly backport of drippu commits into suyu-main. DRAFT - for review only; do not auto-merge. Drippu-exclusive docs, branding and tooling are ignored."
+          BODY="Automated monthly backport of drippu-exclusive commits into suyu-main. DRAFT - for review only; do not auto-merge. Docs, branding, README and other drippu-exclusive files are excluded."
           NUM=$(gh pr list --repo "${{ github.repository }}" --head drippu-backport --base mk8-recomp --state all --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$NUM" ]; then
             gh pr edit "$NUM" --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY" || true
-            # Ensure it stays a draft and is never merged automatically.
             gh pr ready "$NUM" --undo --repo "${{ github.repository }}" 2>/dev/null || true
             gh pr edit "$NUM" --repo "${{ github.repository }}" --add-label "do-not-merge" 2>/dev/null || true
           else
