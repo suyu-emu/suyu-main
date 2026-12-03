@@ -875,7 +875,7 @@ public:
 
     std::once_flag initialize_once;
     std::once_flag announce_once;
-    Loader::AppLoader::Modules nso_modules;
+    Loader::AppLoader::Modules modules;
     Initialization initialization{Initialization::Uninitialized};
     // Published only after the generated images have been identity-checked and
     // (for a single NSO) their relocations committed. Loader-time cache flushes
