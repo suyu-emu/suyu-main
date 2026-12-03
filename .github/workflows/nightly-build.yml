@@ -232,7 +232,7 @@ jobs:
           - platform: linux
             os: ubuntu-24.04
           - platform: windows
-            os: windows-latest
+            os: windows-2022
           - platform: macos
             os: macos-15
     steps:
