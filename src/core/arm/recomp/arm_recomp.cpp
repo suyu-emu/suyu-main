@@ -875,7 +875,7 @@ public:
 
     std::once_flag initialize_once;
     std::once_flag announce_once;
-    Loader::AppLoader::Modules modules;
+    Loader::AppLoader::Modules nso_modules;
     Initialization initialization{Initialization::Uninitialized};
     // Published only after the generated images have been identity-checked and
     // (for a single NSO) their relocations committed. Loader-time cache flushes
@@ -1336,16 +1336,16 @@ struct ArmRecomp::Impl {
             return;
         }
 
-        Loader::AppLoader::Modules modules;
-        const Loader::ResultStatus module_status = system.GetAppLoader().ReadNSOModules(modules);
+        Loader::AppLoader::Modules nso_modules;
+        const Loader::ResultStatus module_status = system.GetAppLoader().ReadNSOModules(nso_modules);
         if (module_status != Loader::ResultStatus::Success) {
             FailInitialization(Initialization::FallbackOnly,
                                "loader did not expose NSO modules: " +
                                    Loader::GetResultStatusString(module_status));
             return;
         }
-        process_state->modules = modules;
-        if (modules.empty()) {
+        process_state->modules = nso_modules;
+        if (nso_modules.empty()) {
             FailInitialization(Initialization::FallbackOnly,
                                "loader reported no NSO modules for the guest process");
             return;
@@ -1363,8 +1363,8 @@ struct ArmRecomp::Impl {
         // generated image before the first instruction and then leave the
         // relocation tables intact. The single-NSO path below remains host-
         // relocated because there is no guest dynamic linker to do that work.
-        if (modules.size() > 1) {
-            if (modules.begin()->second.name != "rtld") {
+        if (nso_modules.size() > 1) {
+            if (nso_modules.begin()->second.name != "rtld") {
                 FailInitialization(
                     Initialization::FallbackOnly,
                     "a multi-NSO recompiled process must begin with an rtld module");
@@ -1378,10 +1378,10 @@ struct ArmRecomp::Impl {
                 std::array<u8, RecompSha256Size> text_sha256{};
             };
             std::vector<PendingBinding> pending;
-            pending.reserve(modules.size());
+            pending.reserve(nso_modules.size());
 
             auto& memory = process->GetMemory();
-            for (const auto& [module_base, module] : modules) {
+            for (const auto& [module_base, module] : nso_modules) {
                 const auto image_layout =
                     GetNsoModuleImageLayout(process, Kernel::KProcessAddress{module_base});
                 if (!image_layout) {
@@ -1433,7 +1433,7 @@ struct ArmRecomp::Impl {
             return;
         }
 
-        const auto& [module_base, module_info] = *modules.begin();
+        const auto& [module_base, module_info] = *nso_modules.begin();
         const auto image_layout =
             GetNsoModuleImageLayout(process, Kernel::KProcessAddress{module_base});
         if (!image_layout) {
