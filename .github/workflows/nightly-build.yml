@@ -48,6 +48,15 @@ jobs:
               -c submodule."externals/nxapi".update=none \
               -c submodule."externals/nx-optimizer".update=none \
               submodule update --init --recursive --depth=1
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxi-dev libwayland-dev \
+            libxkbcommon-dev libunwind-dev libusb-1.0-0-dev libfuse3-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libswresample-dev zlib1g-dev libssl-dev
       - name: Install CMake 3.31
         run: |
           V=3.31.6
@@ -90,10 +99,11 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Install submodules
+        shell: pwsh
         run: |
-          git -c submodule."externals/nxdumptool".update=none `
-              -c submodule."externals/nxapi".update=none `
-              -c submodule."externals/nx-optimizer".update=none `
+          git -c 'submodule.externals/nxdumptool.update=none' `
+              -c 'submodule.externals/nxapi.update=none' `
+              -c 'submodule.externals/nx-optimizer.update=none' `
               submodule update --init --recursive --depth=1
       - name: Configure
         run: |
