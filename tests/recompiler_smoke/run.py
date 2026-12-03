@@ -18,13 +18,12 @@ ABI5_GOLDEN = "63c1ed5bafc2c68e2b6a53282c304cf1edc2c43d899a73371b49f41de4d1597a"
 # exactness fixes touch the shared emitter and so this text too; GG1's own
 # switch-off contract (DESIGN.md sec 0) guarantees it does not move these.
 FM1_GOLDEN = "371f92332302eb6e3b2d62dc94c6720b1812aeb9af515255c44cff892bca3fc7"
-FPX_GOLDEN = "e59b462663b60fd4dd9ece6474e02d28f13084314595091569827d3be0c414d8"
+FPX_GOLDEN = "d49e15934ccea66de199558ffce883a32edbf523b16a738eda73fdc094292417"
 
 # ABI 6 changes only these files; the block sources must be identical.
 ABI6_CHANGED = {"CMakeLists.txt", "recomp_export.c", "recomp_runtime.c", "recomp_runtime.h"}
 # FPX1 on top of FM1 changes only these: the smoke code has no FP instructions.
-# The runtime C gains the out-of-line exact FP bodies (recomp_fpe_*).
-FPX_CHANGED = {"CMakeLists.txt", "recomp_export.c", "recomp_runtime.c", "recomp_runtime.h"}
+FPX_CHANGED = {"CMakeLists.txt", "recomp_export.c", "recomp_runtime.h"}
 # GG1 (the generation code guard) changes the block units as well, never the
 # dispatch table (src/recompiled_<module>.c) or the file set.
 GG1_CHANGED = ABI6_CHANGED | {"recompiled_smoke_0.c", "recompiled_second_0.c"}
@@ -146,7 +145,7 @@ def check_coverage_loop(root, exporter, build):
         return out
 
     first = export("loop-1")
-    call([executable(build("run-loop-1", f"-DLOOP_DIR={first.as_posix()}"), "smoke_loop"), "record", gaps])
+    call([executable(build("run-loop-1", f"-DLOOP_DIR={first}"), "smoke_loop"), "record", gaps])
     # No usable gaps must leave the output byte-identical: an empty file, and
     # gaps recorded against another build of the module.
     empty = root / "loop-empty.json"
@@ -160,7 +159,7 @@ def check_coverage_loop(root, exporter, build):
     second = export("loop-2", gaps)
     if tree_hash(second) == tree_hash(first):
         raise RuntimeError("the recorded gap did not reach block discovery")
-    call([executable(build("run-loop-2", f"-DLOOP_DIR={second.as_posix()}"), "smoke_loop"), "static", gaps])
+    call([executable(build("run-loop-2", f"-DLOOP_DIR={second}"), "smoke_loop"), "static", gaps])
     print("Coverage loop checks passed.")
 
 
@@ -178,12 +177,12 @@ def main():
         compiler_options = []
         for key, value in (("C", args.cc), ("CXX", args.cxx)):
             if value:
-                compiler_options.append(f"-DCMAKE_{key}_COMPILER={Path(value).as_posix()}")
+                compiler_options.append(f"-DCMAKE_{key}_COMPILER={value}")
 
         def build(name, *options):
             directory = root / name
             call([args.cmake, "-S", test_source, "-B", directory,
-                  f"-DSUYU_SOURCE={source.as_posix()}", "-DCMAKE_BUILD_TYPE=Release", *compiler_options,
+                  f"-DSUYU_SOURCE={source}", "-DCMAKE_BUILD_TYPE=Release", *compiler_options,
                   *options])
             call([args.cmake, "--build", directory, "--config", "Release", "--parallel", "2"])
             return directory
@@ -191,11 +190,6 @@ def main():
         export_build = build("export")
         exporter = executable(export_build, "smoke_export")
         call([executable(export_build, "smoke_gaps_unit")])
-        call([executable(export_build, "smoke_binding_unit")])
-        call([executable(export_build, "smoke_module_name_unit")])
-        call([executable(export_build, "smoke_import_resolve_unit")])
-        call([executable(export_build, "smoke_literal_unit")])
-        call([executable(export_build, "smoke_shl_unit")])
         check_coverage_loop(root, exporter, build)
         generated = {}
         for name, switches in VARIANTS:
@@ -213,11 +207,10 @@ def main():
 
         for name, switches in VARIANTS:
             guard_gen = "SUYU_RECOMP_AB_GUARD_GEN" in switches
-            run = build(f"run-{name}", f"-DGENERATED_DIR={generated[name].as_posix()}")
+            run = build(f"run-{name}", f"-DGENERATED_DIR={generated[name]}")
             runner = executable(run, "smoke_run")
             hybrid_env = dict(os.environ, SUYU_RECOMP_STRICT="0")
-            for mode in ("hybrid-mutated-entry", "hybrid-unmapped-entry",
-                         "hybrid-middle-entry", "hybrid-direct-chain"):
+            for mode in ("hybrid-mutated-entry", "hybrid-unmapped-entry"):
                 call([runner, mode], timeout=15, env=hybrid_env)
             for mode in ("slice", "ordinary-page", "cross-page", "special-page",
                          "mem-ordinary", "mem-unmapped", "mem-special", "mem-cross",

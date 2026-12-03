@@ -1,583 +1,545 @@
-name: Automated drippu release
-run-name: ${{ github.sha }}
+name: Release
 
+# Releases are cut from a tag, never on a timer.
+#
+# The version tag is the whole point: the release, the binaries and the source
+# attached to it all describe the same commit. The previous version of this
+# file ran on a cron, deleted the tag and recreated it against whatever was on
+# the branch that morning, so the tag drifted off the commit it was supposed to
+# name and the release stopped corresponding to any particular source.
+#
+# workflow_dispatch builds everything but publishes nothing, so the pipeline
+# can be exercised without cutting a release.
 on:
-  schedule:
-    - cron: "0 3 * * *"
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
-    inputs:
-      release_version:
-        description: Release version (for example, v0.0.5)
-        required: true
-        default: v0.0.5
-        type: string
 
 permissions:
   contents: write
 
 jobs:
-  check:
-    name: Check for new commits
+  build-linux:
+    name: Linux (${{ matrix.variant }})
     runs-on: ubuntu-24.04
-    outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            no_jit: 'OFF'
+            archive: suyu-linux-x86_64.tar.gz
     steps:
-      - name: Check if commit was already released
-        id: diff
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install dependencies
         run: |
-          set -euo pipefail
-          short="${GITHUB_SHA:0:12}"
-          if gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/" --paginate --jq '.[].ref' | grep -q "$short"; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+          sudo apt-get update
+          # X11/Wayland headers are not optional: SDL3 aborts configure without
+          # one of them. glslang-tools supplies glslangValidator, which the host
+          # shader step requires by name.
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build nasm autoconf \
+            qt6-base-dev qt6-base-private-dev libqt6svg6-dev libqt6charts6-dev \
+            qt6-multimedia-dev libqt6opengl6-dev glslang-tools \
+            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libusb-1.0-0-dev libssl-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libzstd-dev liblz4-dev libgl1-mesa-dev \
+            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxkbcommon-dev libxss-dev libxtst-dev \
+            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
+            libegl-dev libdrm-dev libgbm-dev libvulkan-dev
+      - name: Install CMake 3.31
+        # CMakeModules/CPMUtil.cmake requires 3.31; ubuntu-24.04 ships 3.28.
+        run: |
+          V=3.31.6
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-x86_64.tar.gz"
+          sudo mkdir -p /opt/cmake
+          sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
+      - name: Test static recompiler
+        run: python tests/recompiler_smoke/run.py
+      - name: Test Hybrid module selection
+        run: python tests/export_regression/test_module_selection.py
+      - name: Configure
+        # fmt_FORCE_BUNDLED: the system fmt 9 has no format_string::get(), and
+        # suyu only forces the bundled copy inside a branch that does not apply
+        # to an ordinary Linux build.
+        run: |
+          cmake --version
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_NO_JIT=${{ matrix.no_jit }} \
+            -Dfmt_FORCE_BUNDLED=ON
+      - name: Build
+        run: cmake --build build --target suyu suyu-cmd
+      - name: Package
+        run: |
+          mkdir -p _pkg
+          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          cp LICENSE.txt _pkg/
+          tar -czf '${{ matrix.archive }}' -C _pkg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.variant }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
 
   build-windows:
-    name: Windows
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
+    name: Windows (${{ matrix.variant }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            no_jit: 'OFF'
+            linker_flags: ''
+            archive: suyu-windows-x86_64.zip
     steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
       - uses: ilammy/msvc-dev-cmd@v1
       - uses: jurplel/install-qt-action@v4
         with:
-          version: "6.7.0"
-          arch: win64_msvc2019_64
-          modules: qtcharts qtmultimedia qtwebengine
+          version: '6.9.3'
+          arch: win64_msvc2022_64
+          modules: qtcharts qtmultimedia
       - name: Install Vulkan SDK
+        # Supplies glslangValidator. Vulkan headers themselves come from
+        # externals/Vulkan-Headers, so nothing else here needs the SDK.
         shell: pwsh
         run: |
           choco install vulkan-sdk -y --no-progress
-          $sdkDir = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          echo "VULKAN_SDK=$($sdkDir.FullName)" >> $env:GITHUB_ENV
-          echo "$($sdkDir.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: sccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          variant: sccache
-          key: ${{ runner.os }}-release-windows
-          max-size: 2G
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Test static recompiler
+        shell: pwsh
+        run: python tests/recompiler_smoke/run.py
+      - name: Test export build kit and module selection
+        shell: pwsh
+        run: |
+          python tests/export_regression/test_module_selection.py
+          if ($LASTEXITCODE -ne 0) { throw 'Module selection tests failed' }
+          python tests/export_build_kit/test_package.py
+          if ($LASTEXITCODE -ne 0) { throw 'Build kit relocation tests failed' }
       - name: Configure
         shell: bash
+        env:
+          MSYS_NO_PATHCONV: '1'
         run: |
           cmake --version
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DUSE_CCACHE=ON -DCCACHE_PATH=sccache -GNinja 2>&1 | tee cmake_configure.log
-          test ${PIPESTATUS[0]} -eq 0
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cmake-log-windows
-          path: cmake_configure.log
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_NO_JIT=${{ matrix.no_jit }} \
+            -DSUYU_EXPORT_BUILD_KIT=ON \
+            '-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.linker_flags }}'
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd -j4
+        shell: bash
+        run: cmake --build build --target suyu suyu-cmd export-build-kit
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force _pkg
-          Copy-Item build/bin/suyu.exe _pkg/drippu.exe
-          Copy-Item build/bin/suyu-cmd.exe _pkg/drippu-cmd.exe
-          windeployqt --release --no-translations _pkg/drippu.exe
-          Compress-Archive -Path _pkg/* -DestinationPath drippu-windows-x64.zip
-      - name: Verify packaged Windows application and dependencies
-        shell: pwsh
-        run: python .github/scripts/verify_release_artifacts.py desktop --platform windows --archive drippu-windows-x64.zip
-      - name: Record toolchain
-        shell: bash
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
+          New-Item -ItemType Directory -Force _pkg | Out-Null
+          Copy-Item build\bin\suyu.exe, build\bin\suyu-cmd.exe _pkg\
+          Get-ChildItem build\bin -Filter *.dll | Copy-Item -Destination _pkg\
+          if (Test-Path build\bin\plugins) { Copy-Item build\bin\plugins _pkg\ -Recurse }
+          if (!(Test-Path build\bin\export-build-kit\manifest.json)) { throw 'Export build kit missing' }
+          Copy-Item build\bin\export-build-kit _pkg\ -Recurse
+          windeployqt --release --no-translations _pkg\suyu.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
+          Copy-Item LICENSE.txt _pkg\
+          Compress-Archive -Path _pkg\* -DestinationPath '${{ matrix.archive }}'
+      - uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: |
-            drippu-windows-x64.zip
-            toolchain.txt
-
-  build-linux:
-    name: Linux
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - name: Install deps
-        run: bash .github/scripts/install-linux-deps.sh
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: ${{ runner.os }}-release
-          max-size: 6G
-      - name: Configure
-        run: |
-          cmake --version
-          set -o pipefail
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DUSE_CCACHE=ON -GNinja -DOPENSSL_ROOT_DIR=/usr 2>&1 | tee cmake_configure.log
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cmake-log-linux
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu suyu-cmd -j"$(nproc)"
-      - name: Package AppImage
-        run: bash .github/scripts/package_appimage.sh
-      - name: Verify packaged Linux AppImage
-        run: python3 .github/scripts/verify_release_artifacts.py desktop --platform linux --archive drippu-linux-x86_64.AppImage
-      - name: Record toolchain
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux-appimage
-          path: |
-            drippu-linux-x86_64.AppImage
-            toolchain.txt
+          name: windows-${{ matrix.variant }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
 
   build-macos:
-    name: macOS
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
+    name: macOS (arm64)
+    # Apple Silicon only. Homebrew supplies Qt, FFmpeg and SDL3; macdeployqt
+    # copies them into the bundle so the download does not need Homebrew. The
+    # bundle is ad-hoc signed, not notarized.
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Install deps
-        run: >-
-          brew install asc ninja qt@6 openssl ffmpeg glslang molten-vk boost
-          pkgconf libusb enet sdl3 opus nasm autoconf automake libtool
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
+      - uses: actions/checkout@v4
         with:
-          key: ${{ runner.os }}-release-macos
-          max-size: 2G
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake ninja pkgconf boost ffmpeg sdl3 libusb enet glslang nasm qt
+      - name: Test static recompiler
+        run: python3 tests/recompiler_smoke/run.py
       - name: Configure
         run: |
           cmake --version
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DUSE_CCACHE=ON -GNinja \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6);$(brew --prefix openssl);$(brew --prefix ffmpeg);$(brew --prefix libusb);$(brew --prefix enet);$(brew --prefix sdl3)" \
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF \
+            -Dfmt_FORCE_BUNDLED=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
-            -DYUZU_TESTS=ON \
-            -DYUZU_USE_BUNDLED_MOLTENVK=OFF 2>&1 | tee cmake_configure.log
-          test ${PIPESTATUS[0]} -eq 0
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cmake-log-macos
-          path: cmake_configure.log
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)"
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd tests macos_moltenvk_smoke -j4
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
-      - name: Run MoltenVK / CAMetalLayer smoke
-        timeout-minutes: 5
-        env:
-          QT_QPA_PLATFORM: cocoa
-          XDG_DATA_HOME: ${{ runner.temp }}/drippu-smoke/share
-          XDG_CONFIG_HOME: ${{ runner.temp }}/drippu-smoke/config
-          XDG_CACHE_HOME: ${{ runner.temp }}/drippu-smoke/cache
-        run: |
-          build/bin/suyu.app/Contents/MacOS/macos_moltenvk_smoke 2>&1 | tee macos-moltenvk-smoke.log
-          grep -F "macos_moltenvk_smoke: OK" macos-moltenvk-smoke.log
-      - name: Validate signing configuration
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
-        run: |
-          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_B64; do
-            test -n "${!name}" || { echo "Missing required macOS release secret: $name"; exit 1; }
-          done
-      - name: Import Developer ID certificate
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/drippu-signing.keychain-db"
-          certificate="$RUNNER_TEMP/drippu-signing.p12"
-          keychain_password="$(uuidgen)"
-          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$certificate"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          echo "MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+        run: cmake --build build --target suyu suyu-cmd
       - name: Package
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          python3 .github/scripts/package_macos.py \
-            --app build/bin/suyu.app \
-            --cli build/bin/suyu-cmd \
-            --output-dir _pkg
-      - name: Notarize and staple
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
-          ASC_BYPASS_KEYCHAIN: "true"
-        run: |
-          ditto -c -k --keepParent _pkg "$RUNNER_TEMP/drippu-macos-notarization.zip"
-          asc notarization submit \
-            --file "$RUNNER_TEMP/drippu-macos-notarization.zip" \
-            --wait
-          xcrun stapler staple _pkg/drippu.app
-          xcrun stapler validate _pkg/drippu.app
-          spctl --assess --type execute --verbose=2 _pkg/drippu.app
-          tar -czf drippu-macos-arm64.tar.gz -C _pkg .
-      - name: Verify packaged macOS application and dependencies
-        run: python3 .github/scripts/verify_release_artifacts.py desktop --platform macos --archive drippu-macos-arm64.tar.gz
-      - name: Remove signing keychain
-        if: always()
-        run: |
-          if [ -n "${MACOS_KEYCHAIN:-}" ]; then
-            security delete-keychain "$MACOS_KEYCHAIN"
-          fi
-      - name: Record toolchain
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos
-          path: |
-            drippu-macos-arm64.tar.gz
-            toolchain.txt
-
-  build-freebsd:
-    name: FreeBSD
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: |
-            pkg install -y cmake ninja qt6-base qt6-charts qt6-svg qt6-multimedia openssl pulseaudio vulkan-headers pkgconf libX11 libXext libXrandr libXScrnSaver wayland wayland-protocols libdecor mesa-libs evdev-proto glslang ffmpeg boost-all
-          run: |
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON \
-              -DYUZU_USE_BUNDLED_QT=OFF \
-              -DVulkanHeaders_FORCE_BUNDLED=ON \
-              -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
-              -GNinja
-            cmake --build build --target suyu suyu-cmd -j4
-            rm -rf _pkg && mkdir _pkg
-            cp build/bin/suyu _pkg/drippu
-            cp build/bin/suyu-cmd _pkg/drippu-cmd
-            ldd _pkg/drippu _pkg/drippu-cmd | tee freebsd-dependencies.txt
-            ! grep -q 'not found' freebsd-dependencies.txt
-            tar -czf drippu-freebsd-x64.tar.gz -C _pkg .
-            {
-              printf 'commit=%s\n' "$GITHUB_SHA"
-              printf 'runner_os=FreeBSD\nrunner_arch=%s\njob=build-freebsd\n' "$(uname -m)"
-              cmake --version
-              printf 'compiler=c++\n'
-              c++ --version
-            } > toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: freebsd
-          path: |
-            drippu-freebsd-x64.tar.gz
-            toolchain.txt
-
-  build-android:
-    name: Android
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - uses: actions/setup-java@v6
-        with:
-          distribution: microsoft
-          java-version: "17"
-      - name: Install native deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools
-      - name: Set up release keystore
-        env:
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEYSTORE_PASS" ]; then
-            echo "::error::Android release signing requires ANDROID_KEYSTORE_B64, ANDROID_KEY_ALIAS, and ANDROID_KEYSTORE_PASS."
-            exit 1
-          fi
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$GITHUB_WORKSPACE/release.p12"
-          echo "ANDROID_KEYSTORE_FILE=$GITHUB_WORKSPACE/release.p12" >> "$GITHUB_ENV"
-      - name: Build APKs
-        working-directory: src/android
-        env:
-          ANDROID_KEYSTORE_FILE: ${{ env.ANDROID_KEYSTORE_FILE }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleLegacyRelease assembleMainlineRelease assembleChromeOSRelease assembleGenshinSpoofRelease --stacktrace
-      - name: Collect APKs
-        run: |
-          rm -rf _pkg && mkdir _pkg
-          find src/android -name '*.apk' -exec cp {} _pkg/ \;
-      - name: Verify packaged Android APKs
-        run: |
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
-          DEBUG_CERT="9D09B2001BE0DDE93EA0444C536B72270FAB3EB1A2FCCFD56E1A3C46CC0D7AF1"
-          for apk in _pkg/*.apk; do
-            python3 .github/scripts/verify_release_artifacts.py apk --platform android --archive "$apk"
-            "$APKSIGNER" verify "$apk"
-            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -i "SHA-256" | tr -d ':' | tr '[:lower:]' '[:upper:]')
-            echo "$apk certs: $CERT"
-            case "$CERT" in
-              *"$DEBUG_CERT"*)
-                echo "::error::$apk is signed with the debug key and cannot be distributed."
-                exit 1
-                ;;
+          APP=build/bin/suyu.app
+          cp build/bin/suyu-cmd "$APP/Contents/MacOS/"
+          "$(brew --prefix qt)/bin/macdeployqt" "$APP" \
+            -executable="$APP/Contents/MacOS/suyu-cmd" -always-overwrite
+          # macdeployqt adds plugins whose Qt modules suyu does not use and
+          # cannot deploy (QtSvg, QtPdf, QtVirtualKeyboard); drop them.
+          rm -f "$APP/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
+                "$APP/Contents/PlugIns/imageformats/libqpdf.dylib" \
+                "$APP/Contents/PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib"
+          # It also leaves the executables searching Homebrew first, which
+          # loads a second Qt, and some libraries still naming themselves by
+          # their Homebrew path.
+          for exe in suyu suyu-cmd; do
+            install_name_tool -delete_rpath "$(brew --prefix)/lib" \
+              -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$exe"
+          done
+          for f in "$APP"/Contents/Frameworks/*.dylib; do
+            case "$(otool -D "$f" | sed -n 2p)" in
+              /opt/homebrew/*|/usr/local/*)
+                install_name_tool -id "@executable_path/../Frameworks/${f##*/}" "$f" ;;
             esac
           done
-      - name: Remove release keystore
-        if: ${{ always() }}
-        run: |
-          if [ -n "${ANDROID_KEYSTORE_FILE:-}" ]; then
-            rm -f -- "$ANDROID_KEYSTORE_FILE"
+          # Every Mach-O in the bundle must resolve inside it or the system.
+          if find "$APP" -type f \( -perm -u+x -o -name '*.dylib' \) -print0 \
+              | xargs -0 otool -L 2>/dev/null | grep -E '^[[:space:]]+/(opt/homebrew|usr/local)/'; then
+            echo "Bundle still references Homebrew libraries" >&2
+            exit 1
           fi
-      - name: Record toolchain
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
+          for exe in suyu suyu-cmd; do
+            if otool -l "$APP/Contents/MacOS/$exe" | grep -A2 LC_RPATH \
+                | grep -E 'path /(opt/homebrew|usr/local)/'; then
+              echo "$exe still searches Homebrew for libraries" >&2
+              exit 1
+            fi
+          done
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          mkdir -p _pkg out
+          ditto "$APP" _pkg/suyu.app
+          cp LICENSE.txt _pkg/
+          (cd _pkg && ditto -c -k --sequesterRsrc . ../out/suyu-macos-arm64.zip)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: out/suyu-macos-arm64.zip
+          if-no-files-found: error
+
+  build-libretro:
+    name: libretro core (${{ matrix.platform }})
+    # Built on its own so enabling the core (position-independent code) never
+    # changes the standalone binaries above.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-24.04
+            archive: suyu-libretro-linux-x86_64.tar.gz
+          - platform: windows
+            os: windows-latest
+            archive: suyu-libretro-windows-x86_64.zip
+          - platform: macos
+            os: macos-15
+            archive: suyu-libretro-macos-arm64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install dependencies (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build nasm autoconf glslang-tools \
+            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libusb-1.0-0-dev libssl-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libzstd-dev liblz4-dev libgl1-mesa-dev \
+            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxkbcommon-dev libxss-dev libxtst-dev \
+            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
+            libegl-dev libdrm-dev libgbm-dev libvulkan-dev
+          V=3.31.6
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-x86_64.tar.gz"
+          sudo mkdir -p /opt/cmake
+          sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.platform == 'windows'
+      - name: Install dependencies (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Install dependencies (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          brew update
+          brew install cmake ninja pkgconf boost ffmpeg sdl3 libusb enet glslang nasm dylibbundler
+      - name: Configure
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          extra=()
+          case '${{ matrix.platform }}' in
+            linux) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
+            macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON
+                           "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
+          esac
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=OFF -DYUZU_CMD=OFF -DYUZU_TESTS=OFF \
+            -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_BUILD_LIBRETRO_CORE=ON "${extra[@]}"
+      - name: Build
+        shell: bash
+        run: cmake --build build --target suyu_libretro
+      - name: Package (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          mkdir -p _pkg
+          cp "$(find build -name suyu_libretro.so -print -quit)" _pkg/
+          strip --strip-debug _pkg/suyu_libretro.so
+          cp LICENSE.txt _pkg/
+          tar -czf '${{ matrix.archive }}' -C _pkg .
+      - name: Package (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force _pkg | Out-Null
+          $core = Get-ChildItem build -Recurse -File -Filter suyu_libretro.dll | Select-Object -First 1
+          Copy-Item $core.FullName _pkg\
+          Copy-Item LICENSE.txt _pkg\
+          Compress-Archive -Path _pkg\* -DestinationPath '${{ matrix.archive }}'
+      - name: Package (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          mkdir -p _pkg
+          cp "$(find build -name suyu_libretro.dylib -print -quit)" _pkg/
+          # RetroArch loads the core from its cores folder; the Homebrew
+          # libraries it needs travel beside it, found through an rpath of
+          # @loader_path/suyu_libretro_libs.
+          dylibbundler -cd -of -b -x _pkg/suyu_libretro.dylib \
+            -d _pkg/suyu_libretro_libs -p @rpath/
+          install_name_tool -add_rpath @loader_path/suyu_libretro_libs _pkg/suyu_libretro.dylib
+          if otool -L _pkg/suyu_libretro.dylib _pkg/suyu_libretro_libs/*.dylib \
+              | grep -E '^[[:space:]]+/(opt/homebrew|usr/local)/'; then
+            echo "Core still references Homebrew libraries" >&2
+            exit 1
+          fi
+          for f in _pkg/suyu_libretro_libs/*.dylib _pkg/suyu_libretro.dylib; do
+            codesign --force --sign - "$f"
+          done
+          cp LICENSE.txt _pkg/
+          (cd _pkg && zip -qry "../${{ matrix.archive }}" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libretro-${{ matrix.platform }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  build-android:
+    name: Android (arm64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.31.6"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools nasm
+      - name: Build APK
+        # Signed with the release key when the ANDROID_KEYSTORE_* secrets are
+        # set; otherwise with the public test key in the repository.
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GIT_TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            unset ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASS ANDROID_KEY_ALIAS
+            echo "::warning::No release keystore secret; the APK is signed with the public test key."
+          fi
+          sh .ci/android/build.sh -t standard -b Release
+          mkdir -p out
+          cp artifacts/app-mainline-release.apk out/suyu-android-arm64.apk
+      - name: Build libretro core
+        # Reuses the NDK configuration Gradle generated for the APK, switched to
+        # the libretro core (no app JNI glue, OpenSSL built with no-asm).
+        run: |
+          cache="$(find src/android/app/.cxx -path '*arm64-v8a/CMakeCache.txt' -print -quit)"
+          test -n "$cache"
+          dir="$(dirname "$cache")"
+          CMAKE="$ANDROID_HOME/cmake/3.31.6/bin/cmake"
+          "$CMAKE" -S . -B "$dir" \
+            -DSUYU_BUILD_LIBRETRO_CORE=ON -DSUYU_ANDROID_LIBRETRO=ON \
+            -DYUZU_USE_BUNDLED_OPENSSL=OFF
+          "$CMAKE" --build "$dir" --target suyu_libretro
+          core="$(find src/android/app -name suyu_libretro.so -path '*arm64-v8a*' -print -quit)"
+          test -n "$core"
+          mkdir -p _pkg
+          "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-debug -o _pkg/suyu_libretro_android.so "$core"
+          cp LICENSE.txt _pkg/
+          (cd _pkg && zip -qr ../out/suyu-libretro-android-arm64.zip .)
+      - uses: actions/upload-artifact@v4
         with:
           name: android
           path: |
-            _pkg/*.apk
-            toolchain.txt
+            out/suyu-android-arm64.apk
+            out/suyu-libretro-android-arm64.zip
+          if-no-files-found: error
 
-  build-libretro:
-    name: Libretro
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
+  source:
+    name: Source archive
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Install deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools \
-            libssl-dev libusb-1.0-0-dev libvulkan-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
-            libxfixes-dev libxss-dev libxkbcommon-dev libxtst-dev \
-            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
-            libegl-dev libdrm-dev libgbm-dev libpulse-dev \
-            libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev \
-            libboost-all-dev
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
+      - uses: actions/checkout@v4
         with:
-          key: ${{ runner.os }}-release-libretro
-          max-size: 2G
-      - name: Configure
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: Archive the complete source, submodules included
+        # GitHub's own "Source code" links exclude submodules, so on their own
+        # they are not the corresponding source for these binaries. This one is
+        # the tree the release was actually built from. Use git archive for the
+        # root and every submodule so export-ignore attributes exclude retained
+        # developer binaries without dropping corresponding submodule source.
         run: |
-          cmake --version
-          set -o pipefail
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -DUSE_CCACHE=ON -GNinja 2>&1 | tee cmake_configure.log
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
+          REF_NAME="${GITHUB_REF_NAME:-manual}"
+          NAME="suyu-${REF_NAME//\//-}-source"
+          git archive --format=tar --prefix="${NAME}/" HEAD > "${NAME}.tar"
+          # A source archive has no .git, so the version module reads these
+          # files instead; without them a build from it calls itself 1.0.0.
+          meta="$(mktemp -d)"
+          git rev-parse HEAD > "$meta/GIT-COMMIT"
+          if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+            printf '%s\n' "$GITHUB_REF_NAME" > "$meta/GIT-TAG"
+            printf '%s\n' "$GITHUB_REF_NAME" > "$meta/GIT-REFSPEC"
+            printf '%s\n' "$GITHUB_REF_NAME" > "$meta/GIT-RELEASE"
+          else
+            git describe --tags --abbrev=0 > "$meta/GIT-TAG"
+            printf '%s\n' "${GITHUB_REF_NAME:-HEAD}" > "$meta/GIT-REFSPEC"
+          fi
+          tar --append --file="${NAME}.tar" -C "$meta" --transform "s,^,${NAME}/," \
+            $(cd "$meta" && ls)
+          rm -rf "$meta"
+          while IFS= read -r path; do
+            test -n "$path" || continue
+            subarchive="$(mktemp --suffix=.tar)"
+            git -C "$path" archive --format=tar --prefix="${NAME}/${path}/" HEAD \
+              > "$subarchive"
+            tar --concatenate --file="${NAME}.tar" "$subarchive"
+            rm -f "$subarchive"
+          done < <(git submodule foreach --quiet --recursive 'printf "%s\n" "$displaypath"')
+          # Several upstream submodules retain prebuilt test/helper binaries.
+          # Corresponding source archives should contain source, not opaque
+          # executable or object payloads from those upstream histories.
+          mapfile -t opaque_files < <(
+            tar -tf "${NAME}.tar" \
+              | grep -Ei '\.(exe|dll|obj|so|dylib|a|lib|bin)$' || true
+          )
+          if ((${#opaque_files[@]})); then
+            printf '%s\n' "${opaque_files[@]}" \
+              | tar --delete --file="${NAME}.tar" --files-from=-
+          fi
+          gzip -9 "${NAME}.tar"
+          ls -la "${NAME}.tar.gz"
+      - uses: actions/upload-artifact@v4
         with:
-          name: cmake-log-libretro
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu_libretro -j4
-      - name: Package
-        run: |
-          rm -rf _pkg && mkdir _pkg
-          find build -name 'suyu_libretro.so' -exec cp {} _pkg/ \;
-          tar -czf drippu-libretro-core-linux-x64.tar.gz -C _pkg .
-      - name: Verify packaged Linux libretro core and API
-        run: python3 .github/scripts/verify_release_artifacts.py libretro --platform linux --archive drippu-libretro-core-linux-x64.tar.gz
-      - name: Record toolchain
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libretro
-          path: |
-            drippu-libretro-core-linux-x64.tar.gz
-            toolchain.txt
+          name: source
+          path: '*.tar.gz'
+          if-no-files-found: error
 
-  build-libretro-windows:
-    name: Libretro Windows
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: windows-latest
+  publish:
+    name: Publish
+    # Only for a tag, and only when every build succeeded. The previous version
+    # used `if: always()`, so a release could go out with a platform missing or
+    # a failed build silently omitted.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build-linux, build-windows, build-macos, build-libretro, build-android, source]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Vulkan SDK
-        shell: pwsh
-        run: |
-          choco install vulkan-sdk -y --no-progress
-          $sdkDir = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          echo "VULKAN_SDK=$($sdkDir.FullName)" >> $env:GITHUB_ENV
-          echo "$($sdkDir.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: sccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
+      - uses: actions/checkout@v4
         with:
-          variant: sccache
-          key: ${{ runner.os }}-release-libretro-windows
-          max-size: 2G
-      - name: Configure
-        shell: bash
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -DUSE_CCACHE=ON -DCCACHE_PATH=sccache -GNinja 2>&1 | tee cmake_configure.log
-          test ${PIPESTATUS[0]} -eq 0
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cmake-log-libretro-windows
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu_libretro -j4
-      - name: Package
-        shell: pwsh
-        run: |
-          Remove-Item -Recurse -Force _pkg -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory _pkg | Out-Null
-          Get-ChildItem build -Recurse -Filter '*.dll' | ForEach-Object { Copy-Item $_.FullName _pkg/ -Force }
-          Compress-Archive -Path _pkg/* -DestinationPath drippu-libretro-core-windows-x64.zip
-      - name: Verify packaged Windows libretro core and API
-        shell: pwsh
-        run: python .github/scripts/verify_release_artifacts.py libretro --platform windows --archive drippu-libretro-core-windows-x64.zip
-      - name: Record toolchain
-        shell: bash
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libretro-windows
-          path: |
-            drippu-libretro-core-windows-x64.zip
-            toolchain.txt
-
-  build-libretro-android:
-    name: Libretro Android
-    needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/ownfoil".update=none -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Install native deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools
-      - name: Install Android NDK
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: ${{ runner.os }}-release-libretro-android
-          max-size: 2G
-      - name: Configure
-        run: |
-          set -o pipefail
-          cmake -B build \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -DUSE_CCACHE=ON -GNinja 2>&1 | tee cmake_configure.log
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cmake-log-libretro-android
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu_libretro -j4
-      - name: Package
-        run: |
-          rm -rf _pkg && mkdir _pkg
-          find build -name '*suyu_libretro*.so' -exec cp {} _pkg/suyu_libretro_android_arm64-v8a.so \;
-          tar -czf drippu-libretro-core-android-arm64.tar.gz -C _pkg .
-      - name: Verify packaged Android libretro core archive
-        run: |
-          test "$(tar -tzf drippu-libretro-core-android-arm64.tar.gz | grep -c '\.so$')" -ge 1
-      - name: Record toolchain
-        run: bash .github/scripts/write_toolchain.sh toolchain.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libretro-android
-          path: |
-            drippu-libretro-core-android-arm64.tar.gz
-            toolchain.txt
-
-  release:
-    name: Publish Release
-    needs:
-      [
-        build-windows,
-        build-linux,
-        build-macos,
-        build-freebsd,
-        build-android,
-        build-libretro,
-        build-libretro-windows,
-        build-libretro-android,
-      ]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v8
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Compute release tag
-        id: release
+      - name: Collect
         run: |
-          version="${{ inputs.release_version || 'v0.0.5' }}"
-          echo "tag=${version}-$(date -u +%Y%m%d)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
-      - name: Create release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          name: drippu ${{ inputs.release_version || 'v0.0.5' }} automated build
-          target_commitish: ${{ github.sha }}
-          prerelease: true
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            artifacts/**/*.zip
-            artifacts/**/*.tar.gz
-            artifacts/**/*.AppImage
-            artifacts/**/*.apk
+          mkdir -p out
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.apk' \) -exec mv {} out/ \;
+          for asset in \
+            suyu-linux-x86_64.tar.gz \
+            suyu-windows-x86_64.zip \
+            suyu-macos-arm64.zip \
+            suyu-android-arm64.apk \
+            suyu-libretro-linux-x86_64.tar.gz \
+            suyu-libretro-windows-x86_64.zip \
+            suyu-libretro-macos-arm64.zip \
+            suyu-libretro-android-arm64.zip \
+            "suyu-${GITHUB_REF_NAME}-source.tar.gz"; do
+            test -s "out/$asset"
+          done
+          test -s "docs/releases/${GITHUB_REF_NAME}.md"
+          ls -la out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "suyu $TAG" \
+            --notes-file "docs/releases/$TAG.md" \
+            out/*
