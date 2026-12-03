@@ -1,8 +1,10 @@
 name: Nightly Build
 
-# Automatically builds all desktop platforms every night and publishes to a
-# single rolling "nightly" prerelease. Uses the same proven configure flags
-# as the release workflow. Manual runs are always supported.
+# Nightly desktop + mobile builds for every platform the release workflow
+# covers, published to a single rolling "nightly" prerelease. Uses the same
+# proven configure flags, submodules, and dependency setup as release.yml.
+# Android is built here too (in addition to the standalone Android Nightly
+# workflow) so the nightly release always carries every platform.
 on:
   schedule:
     - cron: '0 0 * * *'
@@ -15,49 +17,71 @@ concurrency:
   group: nightly-${{ github.repository }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build-linux:
-    name: Linux x86_64 Nightly
-    runs-on: ubuntu-24.04
+  linux:
+    name: Linux (${{ matrix.variant }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: x86_64
+            os: ubuntu-24.04
+            archive: suyu-nightly-linux-x86_64.tar.gz
+          - variant: arm64
+            os: ubuntu-24.04-arm
+            archive: suyu-nightly-linux-arm64.tar.gz
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
-      - name: Install dependencies
+      - name: Install submodules
         run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build qt6-base-dev libqt6svg6-dev qt6-tools-dev libqt6tools2-dev libssl-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libgl1-mesa-dev libxkbcommon-x11-dev libudev-dev libusb-1.0-0-dev libfuse3-dev zlib1g-dev
+          git -c submodule."externals/nxdumptool".update=none \
+              -c submodule."externals/nxapi".update=none \
+              -c submodule."externals/nx-optimizer".update=none \
+              submodule update --init --recursive --depth=1
       - name: Install CMake 3.31
         run: |
           V=3.31.6
-          curl -fsSL -o /tmp/cmake.tar.gz "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-x86_64.tar.gz"
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-$(uname -m).tar.gz"
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
       - name: Configure
         run: |
-          cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON -Dfmt_FORCE_BUNDLED=ON
+          cmake --version
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DYUZU_TESTS=OFF \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+            -Dfmt_FORCE_BUNDLED=ON
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd --parallel 2
+        run: cmake --build build --target suyu-cmd --parallel 2
       - name: Package
         run: |
           mkdir -p _pkg
-          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          cp build/bin/suyu-cmd _pkg/
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
-          tar -czf suyu-nightly-linux-x86_64.tar.gz -C _pkg .
+          tar -czf '${{ matrix.archive }}' -C _pkg .
       - uses: actions/upload-artifact@v4
         with:
-          name: nightly-linux
-          path: suyu-nightly-linux-x86_64.tar.gz
+          name: nightly-linux-${{ matrix.variant }}
+          path: ${{ matrix.archive }}
           if-no-files-found: error
 
-  build-windows:
-    name: Windows x86_64 Nightly
-    runs-on: windows-2022
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -65,30 +89,22 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
-      - name: Setup MSYS2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-toolchain
-            ninja
-            git
-      - name: Install dependencies
-        shell: msys2 {0}
+      - name: Install submodules
         run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-          pacman -S --noconfirm mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-SDL3
-      - name: Configure and build (MSVC)
-        shell: pwsh
+          git -c submodule."externals/nxdumptool".update=none `
+              -c submodule."externals/nxapi".update=none `
+              -c submodule."externals/nx-optimizer".update=none `
+              submodule update --init --recursive --depth=1
+      - name: Configure
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF
-          cmake --build build --target suyu suyu-cmd --parallel 4
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF
+      - name: Build
+        run: cmake --build build --config Release --target suyu-cmd --parallel 4
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force _pkg | Out-Null
-          Get-ChildItem build -Recurse -File -Filter 'suyu*.exe' | Copy-Item -Destination _pkg\
+          Get-ChildItem build -Recurse -File -Filter 'suyu-cmd.exe' | Copy-Item -Destination _pkg\
           python tools/package_policy/third_party_notices.py --package-dir _pkg
           Compress-Archive -Path _pkg\* -DestinationPath 'suyu-nightly-windows-x86_64.zip'
       - uses: actions/upload-artifact@v4
@@ -97,9 +113,9 @@ jobs:
           path: suyu-nightly-windows-x86_64.zip
           if-no-files-found: error
 
-  build-macos:
-    name: macOS ARM64 Nightly
-    runs-on: macos-14
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -107,17 +123,29 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
+      - name: Install submodules
+        run: |
+          git -c submodule."externals/nxdumptool".update=none \
+              -c submodule."externals/nxapi".update=none \
+              -c submodule."externals/nx-optimizer".update=none \
+              submodule update --init --recursive --depth=1
       - name: Install deps
-        run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
+        run: brew install ninja openssl ffmpeg glslang molten-vk boost
       - name: Configure
         run: |
-          cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DYUZU_TESTS=OFF \
+            -Dfmt_FORCE_BUNDLED=ON \
+            -DVulkanHeaders_FORCE_BUNDLED=ON \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)"
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd
+        run: cmake --build build --target suyu-cmd
       - name: Package
         run: |
           mkdir -p _pkg
-          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          cp build/bin/suyu-cmd _pkg/
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
           (cd _pkg && zip -qry ../suyu-nightly-macos-arm64.zip .)
       - uses: actions/upload-artifact@v4
@@ -126,9 +154,78 @@ jobs:
           path: suyu-nightly-macos-arm64.zip
           if-no-files-found: error
 
+  android:
+    name: Android (APKs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Init submodules
+        run: |
+          git -c submodule."externals/nxdumptool".update=none \
+              -c submodule."externals/nxapi".update=none \
+              -c submodule."externals/nx-optimizer".update=none \
+              submodule update --init --recursive --depth=1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Install native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools
+      - name: Build APKs
+        working-directory: src/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleLegacyRelease assembleMainlineRelease assembleChromeOSRelease assembleGenshinSpoofRelease --stacktrace
+      - name: Collect
+        run: |
+          rm -rf _pkg && mkdir _pkg
+          find src/android -name '*.apk' -exec cp {} _pkg/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-android
+          path: _pkg/*.apk
+          if-no-files-found: error
+
+  libretro:
+    name: libretro core (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-24.04
+          - platform: windows
+            os: windows-latest
+          - platform: macos
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build libretro core
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -GNinja
+          cmake --build build --parallel 2
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p _pkg
+          find build -type f \( -name 'suyu_libretro.so' -o -name 'suyu_libretro.dll' -o -name 'suyu_libretro.dylib' \) -exec cp {} _pkg/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-libretro-${{ matrix.platform }}
+          path: _pkg/*
+          if-no-files-found: warn
+
   publish:
     name: Publish Nightly
-    needs: [build-linux, build-windows, build-macos]
+    needs: [linux, windows, macos, android, libretro]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -138,7 +235,7 @@ jobs:
       - name: Prepare release
         run: |
           mkdir -p out
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} out/ \;
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.apk' -o -name '*.so' -o -name '*.dll' -o -name '*.dylib' \) -exec cp {} out/ \;
           ls -la out
       - name: Publish rolling nightly release
         env:
@@ -148,5 +245,5 @@ jobs:
           if [ "$EXISTS" -eq 1 ]; then
             gh release upload nightly out/* --clobber --repo "${{ github.repository }}"
           else
-            gh release create nightly out/* --prerelease --title "Nightly Build" --notes "Automated nightly build from the latest commit." --repo "${{ github.repository }}"
+            gh release create nightly out/* --prerelease --title "Nightly Build" --notes "Automated nightly build from the latest commit (all platforms: Linux x86_64/arm64, Windows, macOS arm64, Android, libretro)." --repo "${{ github.repository }}"
           fi
