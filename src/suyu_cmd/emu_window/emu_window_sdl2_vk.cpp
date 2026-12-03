@@ -6,12 +6,9 @@
 #include <string>
 
 #ifdef SUYU_CMD_STATIC_RECOMP
-#include <cstdint>
 #include <filesystem>
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
 #endif
 #endif
 
@@ -33,36 +30,18 @@ EmuWindow_SDL2_VK::EmuWindow_SDL2_VK(InputCommon::InputSubsystem* input_subsyste
     // generic "suyu ..." title that would otherwise flash for a moment
     // before the game's own title gets set later in the boot sequence.
     const std::string window_title = [] {
-#ifdef _WIN32
         wchar_t exe_w[MAX_PATH]{};
         GetModuleFileNameW(nullptr, exe_w, MAX_PATH);
         return std::filesystem::path(exe_w).stem().string();
-#elif defined(__linux__)
-        std::error_code ec;
-        const auto executable_path = std::filesystem::canonical("/proc/self/exe", ec);
-        return ec ? std::string{"suyu-recompiled"} : executable_path.stem().string();
-#else
-        return std::string{"suyu-recompiled"};
-#endif
     }();
 #else
     const std::string window_title = fmt::format("drippu {} | {}-{} (Vulkan)", Common::g_build_name,
                                                  Common::g_scm_branch, Common::g_scm_desc);
 #endif
-    // A binary launched outside an .app bundle is treated as a background
-    // application on macOS, so its window opens behind whatever has focus and the
-    // compositor throttles it. Asking for foreground treatment before the window
-    // exists is what makes the later raise take effect.
-    const bool headless_capture = std::getenv("SUYU_CMD_CAPTURE_HEADLESS") != nullptr;
-    if (!headless_capture) {
-        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "0");
-    }
-
     auto window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (headless_capture) {
-        window_flags |= SDL_WINDOW_HIDDEN;
-    }
-
+#if defined(SDL_PLATFORM_MACOS)
+    window_flags |= SDL_WINDOW_METAL;
+#endif
     render_window =
         SDL_CreateWindow(window_title.c_str(),
                          Layout::ScreenUndocked::Width, Layout::ScreenUndocked::Height,
@@ -130,16 +109,7 @@ EmuWindow_SDL2_VK::EmuWindow_SDL2_VK(InputCommon::InputSubsystem* input_subsyste
 #endif
     (void)props;
 
-    // Diagnostic captures can run without entering the user's active desktop.
-    // The Vulkan surface still exists and the renderer supplies frame captures.
-    if (!headless_capture) {
-        SDL_ShowWindow(render_window);
-        // Showing a window does not focus it. Without this the window sits behind the
-        // launching terminal, and on macOS a non-frontmost window has its CAMetalLayer
-        // throttled, which looks like an emulator performance problem rather than a
-        // window management one.
-        SDL_RaiseWindow(render_window);
-    }
+    SDL_ShowWindow(render_window);
     OnResize();
     OnMinimalClientAreaChangeRequest(GetActiveConfig().min_client_area_size);
     SDL_PumpEvents();
