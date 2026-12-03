@@ -13,6 +13,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  workflows: write
 
 concurrency:
   group: monthly-drippu-backport-${{ github.repository }}
@@ -106,6 +107,12 @@ jobs:
           done
 
           echo "Applied $COUNT shared-code commits; skipped $SKIPPED docs/branding commits."
+          # Drop any drippu workflow changes that came along with shared commits;
+          # suyu-main keeps its own CI so the backport token never has to push
+          # workflow files and the PR stays focused on emulator code.
+          git checkout mk8-recomp -- .github/workflows 2>/dev/null || true
+          git add -A
+          git commit -m "Exclude drippu workflow changes from backport" --allow-empty >/dev/null || true
           # Record the last processed drippu commit so next month only takes newer ones.
           echo "$LAST" > .backport-last-commit
           git add .backport-last-commit
