@@ -10,11 +10,14 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <thread>
-#include <unordered_map>
 
 #include <fmt/ranges.h>
 
@@ -32,8 +35,6 @@
 #include <QtDBus/QDBusMessage>
 #include <QtDBus/QtDBus>
 #include <sys/socket.h>
-#endif
-#ifdef __linux__
 #include "common/linux/gamemode.h"
 #endif
 
@@ -84,19 +85,21 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include <glad/glad.h>
 
 #define QT_NO_OPENGL
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QInputDialog>
 #include <QProcess>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -106,8 +109,11 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include <QScreen>
 #include <QSplashScreen>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardPaths>
+#include <QElapsedTimer>
+#include <QLocale>
 #include <QStatusBar>
 #include <QString>
 #include <QSslSocket>
@@ -115,7 +121,6 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include <QTreeView>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrent>
-#include <JlCompress.h>
 
 #ifdef HAVE_SDL2
 #include <SDL.h> // For SDL ScreenSaver functions
@@ -143,8 +148,8 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "core/arm/debug.h"
 #include "core/core.h"
 #include "core/arm/recomp/arm_recomp.h"
-#include "core/arm/recomp/recomp_aot_cache.h"
-#include "core/arm/recomp/recomp_image_abi.h"
+#include "core/arm/recomp/recomp_gap_session.h"
+#include "core/arm/recomp/recomp_image_features.h"
 #include "core/core_timing.h"
 #include "core/crypto/key_manager.h"
 #include "core/file_sys/card_image.h"
@@ -197,6 +202,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "suyu/setup_dialog.h"
 #include "suyu/gamer_environment.h"
 #include "suyu/nintendo_account.h"
+#include "suyu/social_sidebar.h"
 #include "suyu/external_decryption_tool.h"
 #include "suyu/mods_browser_dialog.h"
 #include "suyu/steam_integration.h"
@@ -416,8 +422,6 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
       provider{std::make_unique<FileSys::ManualContentProvider>()} {
 #ifdef __unix__
     SetupSigInterrupts();
-#endif
-#ifdef __linux__
     SetGamemodeEnabled(Settings::values.enable_gamemode.GetValue());
 #endif
     system->Initialize();
@@ -588,6 +592,16 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
             QTimer::singleShot(0, this, [this]() { ApplyAppMode(AppMode::Gamer); });
             continue;
         }
+        // Open straight into Tools > Install Decryption Keys / Install Firmware, once the
+        // window is up. An exported game missing either starts suyu this way.
+        if (args[i] == QStringLiteral("-install-keys")) {
+            QTimer::singleShot(0, this, [this]() { OnInstallDecryptionKeys(); });
+            continue;
+        }
+        if (args[i] == QStringLiteral("-install-firmware")) {
+            QTimer::singleShot(0, this, [this]() { OnInstallFirmware(); });
+            continue;
+        }
         // Launch game with a specific user
         if (args[i] == QStringLiteral("-u")) {
             if (i >= args.size() - 1) {
@@ -730,15 +744,13 @@ GMainWindow::GMainWindow(std::unique_ptr<QtConfig> config_, bool has_broken_vulk
     // The CPU backend is chosen when the process starts, so the recompiled
     // images have to be in place *before* BootGame - loading them afterwards
     // (as the deferred SUYU_RECOMP_DIR hook below did for a command-line game)
-    // silently boots the game on the JIT instead. SUYU_RECOMP_DIR wins when
-    // set; otherwise a game inside an export package brings its own images.
+    // silently boots the game on the JIT instead. SUYU_RECOMP_DIR is the
+    // explicit debugging override. Automatic package and cache selection
+    // happens in BootGame after the loader reports the title ID.
     if (!game_path.isEmpty()) {
-        QString recomp_dir = QString::fromLocal8Bit(qgetenv("SUYU_RECOMP_DIR"));
-        if (recomp_dir.isEmpty()) {
-            recomp_dir = FindRecompiledImageDirFor(game_path);
-        }
+        const QString recomp_dir = QString::fromLocal8Bit(qgetenv("SUYU_RECOMP_DIR"));
         if (!recomp_dir.isEmpty()) {
-            const int loaded = LoadRecompiledImagesFrom(recomp_dir, game_path);
+            const int loaded = LoadRecompiledImagesFrom(recomp_dir);
             if (loaded == 0) {
                 LOG_WARNING(Frontend, "No recompiled images under {}, booting on the JIT",
                             recomp_dir.toStdString());
@@ -1218,6 +1230,10 @@ void GMainWindow::InitializeWidgets() {
     multiplayer_state = new MultiplayerState(this, game_list->GetModel(), ui->action_Leave_Room,
                                              ui->action_Show_Room, *system);
     multiplayer_state->setVisible(false);
+    connect(multiplayer_state, &MultiplayerState::NetworkStateChanged, this,
+            [this] { discord_rpc->Update(); });
+    connect(multiplayer_state, &MultiplayerState::RoomInformationChanged, this,
+            [this] { discord_rpc->Update(); });
 
     // Create status bar
     message_label = new QLabel();
@@ -1243,8 +1259,15 @@ void GMainWindow::InitializeWidgets() {
         tr("Time taken to emulate a Switch frame, not counting framelimiting or v-sync. For "
            "full-speed emulation this should be at most 16.67 ms."));
 
+    cpu_backend_label = new QLabel();
+    cpu_backend_label->setToolTip(
+        tr("NO JIT identifies a build without a dynamic recompiler. suyu static is experimental "
+           "and can load or run more slowly; performance of each backend varies by game. "
+           "When JIT is available, the counter shows transitions from AOT code to Dynarmic. "
+           "Zero means no transitions have occurred in this run."));
+
     for (auto& label : {shader_building_label, res_scale_label, emu_speed_label, game_fps_label,
-                        emu_frametime_label}) {
+                        emu_frametime_label, cpu_backend_label}) {
         label->setVisible(false);
         label->setFrameStyle(QFrame::NoFrame);
         label->setContentsMargins(4, 0, 4, 0);
@@ -1716,6 +1739,8 @@ void GMainWindow::ConnectWidgetEvents() {
             [this](const std::string&) { OnExportGame(); });
     connect(game_list, &GameList::LaunchRecompiledRequested, this,
             &GMainWindow::OnLaunchRecompiledBuild);
+    connect(game_list, &GameList::LaunchStaticBuildRequested, this,
+            &GMainWindow::OnLaunchStaticBuild);
     connect(game_list, &GameList::AddDirectory, this, &GMainWindow::OnGameListAddDirectory);
     connect(game_list_placeholder, &GameListPlaceholder::AddDirectory, this,
             &GMainWindow::OnGameListAddDirectory);
@@ -1810,6 +1835,8 @@ void GMainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Reset_Window_Size_800, &GMainWindow::ResetWindowSize800);
     connect_menu(ui->action_Reset_Window_Size_900, &GMainWindow::ResetWindowSize900);
     connect_menu(ui->action_Reset_Window_Size_1080, &GMainWindow::ResetWindowSize1080);
+    SetupResolutionScaleMenu();
+
     ui->menu_Reset_Window_Size->addActions({ui->action_Reset_Window_Size_720,
                                             ui->action_Reset_Window_Size_800,
                                             ui->action_Reset_Window_Size_900,
@@ -1899,6 +1926,9 @@ void GMainWindow::UpdateMenuState() {
     }
 
     ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused);
+
+    // Per-game overrides and the settings dialog can both move this out from under the menu
+    UpdateResolutionScaleMenu();
 
     if (emulation_running && is_paused) {
         ui->action_Pause->setText(tr("&Continue"));
@@ -2029,7 +2059,8 @@ void GMainWindow::AllowOSSleep() {
 #endif
 }
 
-bool GMainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params) {
+bool GMainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
+                          u64 title_id, bool allow_auto_recomp, bool require_auto_recomp) {
     if (Loader::AppLoader_NRO::IdentifyType(
             Core::GetGameFileFromPath(vfs, filename.toStdString())) != Loader::FileType::NRO) {
         if (!CheckFirmwarePresence()) {
@@ -2063,12 +2094,87 @@ bool GMainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPa
     if (emu_thread != nullptr) {
         ShutdownGame();
     }
+    // Only replace an automatically selected image set after the previous CPU
+    // threads have stopped. The libraries contain the native block bodies, so
+    // unloading them while a title is running would invalidate active calls.
+    const QByteArray auto_recomp_setting = qgetenv("SUYU_RECOMP_AUTO");
+    const bool auto_recomp_enabled =
+        auto_recomp_setting.isEmpty() || auto_recomp_setting != QByteArrayLiteral("0");
+    const auto title_cache_for = [](u64 id) {
+        return QString::fromStdString(Common::FS::PathToUTF8String(
+            Common::FS::GetSuyuPath(Common::FS::SuyuPath::CacheDir) / "aot" /
+            fmt::format("{:016X}", id)));
+    };
+    if (require_auto_recomp) {
+        // A Static Builds row is an explicit request for hosted AOT. Ignore
+        // global auto-disable/override settings and require this title's own
+        // manifest-validated cache instead of silently starting a JIT backend
+        // or a different manually selected image.
+        if (title_id == 0) {
+            QMessageBox::warning(this, tr("Static Build"),
+                                 tr("This title has no program ID, so its hosted AOT bundle "
+                                    "cannot be selected."));
+            return false;
+        }
+        // Revalidate and reload even when the title ID matches: the existing
+        // image may have come from a package-local directory, while this action
+        // promises the central manifest-checked cache specifically.
+        if (RecompiledImagesLoaded()) {
+            UnloadRecompiledImages();
+        }
+        const QString title_cache = title_cache_for(title_id);
+        const int loaded = LoadRecompiledImagesFrom(title_cache, true, title_id);
+        if (loaded == 0) {
+            QMessageBox::warning(
+                this, tr("Static Build"),
+                tr("No valid hosted AOT bundle is staged for this title.\n\n"
+                   "Build and stage the current recompiled module DLLs, then try again.\n%1")
+                    .arg(QDir::toNativeSeparators(title_cache)));
+            return false;
+        }
+        auto_loaded_recompiled_title_id = title_id;
+        LOG_INFO(Frontend, "Selected {} required AOT image(s) for title {:016X}", loaded,
+                 title_id);
+    } else if (qEnvironmentVariableIsEmpty("SUYU_RECOMP_DIR")) {
+        if (auto_loaded_recompiled_title_id != 0 &&
+            (!auto_recomp_enabled || auto_loaded_recompiled_title_id != title_id)) {
+            UnloadRecompiledImages();
+        }
+        if (auto_recomp_enabled && allow_auto_recomp && title_id != 0 &&
+            !RecompiledImagesLoaded()) {
+            const QString recomp_dir = FindRecompiledImageDirFor(filename, title_id);
+            if (!recomp_dir.isEmpty()) {
+                const QString title_cache = title_cache_for(title_id);
+#ifdef _WIN32
+                constexpr auto path_case = Qt::CaseInsensitive;
+#else
+                constexpr auto path_case = Qt::CaseSensitive;
+#endif
+                const bool from_title_cache =
+                    QDir::cleanPath(recomp_dir).compare(QDir::cleanPath(title_cache), path_case) == 0;
+                const int loaded =
+                    LoadRecompiledImagesFrom(recomp_dir, true,
+                                             from_title_cache ? title_id : u64{0});
+                if (loaded > 0) {
+                    auto_loaded_recompiled_title_id = title_id;
+                    LOG_INFO(Frontend, "Automatically selected {} AOT image(s) for title {:016X}",
+                             loaded, title_id);
+                }
+            }
+        }
+    }
 
     if (!render_window->InitRenderTarget()) {
         return false;
     }
 
     system->SetFilesystem(vfs);
+
+    // Apply the configured version to metadata-free launches, and clear a
+    // previous launch's override when both fields have been reset in Settings.
+    system->SetApplicationVersionOverride(
+        Settings::values.application_version_override.GetValue(),
+        Settings::values.application_display_version_override.GetValue());
 
     if (params.launch_type == Service::AM::LaunchType::FrontendInitiated) {
         system->GetUserChannel().clear();
@@ -2210,7 +2316,8 @@ void GMainWindow::ConfigureFilesystemProvider(const std::string& filepath) {
 }
 
 void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
-                           StartGameType type) try {
+                           StartGameType type, bool require_auto_recomp,
+                           InputCommon::TasInput::TasBootMode tas_boot_mode) try {
     LOG_INFO(Frontend, "suyu starting...");
 
     if (params.program_id == 0 ||
@@ -2233,6 +2340,10 @@ void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletP
 
     if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
         type == StartGameType::Normal) {
+        // Update NSPs report the update content ID (application ID + 0x800).
+        // Remove only that discriminator: the loader-resolved low program bits
+        // must survive so a multi-program title selects its own AOT bundle.
+        title_id &= ~u64{0x800};
         // Load per game settings
         const auto file_path =
             std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())};
@@ -2279,7 +2390,8 @@ void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletP
     // with recursive directory scans while the launch path is initializing.
     game_list->CancelPopulate();
 
-    if (!LoadROM(filename, params)) {
+    if (!LoadROM(filename, params, title_id, type == StartGameType::Normal,
+                 require_auto_recomp)) {
         return;
     }
 
@@ -2400,6 +2512,11 @@ void GMainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletP
     loading_screen->raise();
     loading_screen->show();
 
+    // Arm recording and playback at the same boundary. The emulation thread is
+    // not running yet, so both modes consume frame zero in the first common
+    // GRenderWindow::OnFrameDisplayed -> Tas::UpdateThread callback.
+    input_subsystem->GetTas()->BeginBootSession(tas_boot_mode);
+
     // Start emulation only after the loading UI and failure handlers are fully armed.
     emu_thread->start();
 
@@ -2513,7 +2630,7 @@ void GMainWindow::OnEmulationStopped() {
 
     discord_rpc->Update();
 
-#ifdef __linux__
+#ifdef __unix__
     Common::Linux::StopGamemode();
 #endif
 
@@ -3859,7 +3976,7 @@ void GMainWindow::OnStartGame() {
 
     discord_rpc->Update();
 
-#ifdef __linux__
+#ifdef __unix__
     Common::Linux::StartGamemode();
 #endif
 }
@@ -3883,7 +4000,7 @@ void GMainWindow::OnPauseGame() {
     UpdateMenuState();
     AllowOSSleep();
 
-#ifdef __linux__
+#ifdef __unix__
     Common::Linux::StopGamemode();
 #endif
 }
@@ -3996,7 +4113,7 @@ void GMainWindow::OnMenuReportCompatibility() {
         compatdb.exec();
     } else {
         QMessageBox::critical(
-            this, tr("Missing drippu Account"),
+            this, tr("Missing suyu Account"),
             tr("In order to submit a game compatibility test case, you must link your suyu "
                "account.<br><br/>To link your suyu account, go to Emulation &gt; Configuration "
                "&gt; "
@@ -4155,12 +4272,154 @@ void GMainWindow::ResetWindowSize1080() {
     ResetWindowSize(Layout::ScreenDocked::Width, Layout::ScreenDocked::Height);
 }
 
+void GMainWindow::SetupResolutionScaleMenu() {
+    static const std::array<std::pair<Settings::ResolutionSetup, const char*>, 13> entries{{
+        {Settings::ResolutionSetup::Res1_4X, QT_TRANSLATE_NOOP("GMainWindow",
+                                                               "0.25X (180p/270p) [EXPERIMENTAL]")},
+        {Settings::ResolutionSetup::Res1_2X, QT_TRANSLATE_NOOP("GMainWindow",
+                                                               "0.5X (360p/540p) [EXPERIMENTAL]")},
+        {Settings::ResolutionSetup::Res3_4X, QT_TRANSLATE_NOOP("GMainWindow",
+                                                               "0.75X (540p/810p) [EXPERIMENTAL]")},
+        {Settings::ResolutionSetup::Res1X, QT_TRANSLATE_NOOP("GMainWindow", "1X (720p/1080p)")},
+        {Settings::ResolutionSetup::Res5_4X,
+         QT_TRANSLATE_NOOP("GMainWindow", "1.25X (900p/1350p) [EXPERIMENTAL]")},
+        {Settings::ResolutionSetup::Res3_2X,
+         QT_TRANSLATE_NOOP("GMainWindow", "1.5X (1080p/1620p) [EXPERIMENTAL]")},
+        {Settings::ResolutionSetup::Res2X, QT_TRANSLATE_NOOP("GMainWindow", "2X (1440p/2160p)")},
+        {Settings::ResolutionSetup::Res3X, QT_TRANSLATE_NOOP("GMainWindow", "3X (2160p/3240p)")},
+        {Settings::ResolutionSetup::Res4X, QT_TRANSLATE_NOOP("GMainWindow", "4X (2880p/4320p)")},
+        {Settings::ResolutionSetup::Res5X, QT_TRANSLATE_NOOP("GMainWindow", "5X (3600p/5400p)")},
+        {Settings::ResolutionSetup::Res6X, QT_TRANSLATE_NOOP("GMainWindow", "6X (4320p/6480p)")},
+        {Settings::ResolutionSetup::Res7X, QT_TRANSLATE_NOOP("GMainWindow", "7X (5040p/7560p)")},
+        {Settings::ResolutionSetup::Res8X, QT_TRANSLATE_NOOP("GMainWindow", "8X (5760p/8640p)")},
+    }};
+
+    auto* const group = new QActionGroup(this);
+    group->setExclusive(true);
+
+    resolution_scale_actions.clear();
+    resolution_scale_actions.reserve(entries.size());
+    for (const auto& [setup, label] : entries) {
+        QAction* const action = ui->menu_Resolution_Scale->addAction(tr(label));
+        action->setCheckable(true);
+        group->addAction(action);
+        connect(action, &QAction::triggered, this,
+                [this, setup] { OnResolutionScaleSelected(setup); });
+        resolution_scale_actions.emplace_back(setup, action);
+    }
+
+    UpdateResolutionScaleMenu();
+}
+
+void GMainWindow::UpdateResolutionScaleMenu() {
+    const auto current = Settings::values.resolution_setup.GetValue();
+    for (const auto& [setup, action] : resolution_scale_actions) {
+        QSignalBlocker blocker(action);
+        action->setChecked(setup == current);
+    }
+}
+
+void GMainWindow::OnResolutionScaleSelected(Settings::ResolutionSetup setup) {
+    if (Settings::values.resolution_setup.GetValue() == setup) {
+        UpdateResolutionScaleMenu();
+        return;
+    }
+
+    Settings::values.resolution_setup.SetValue(setup);
+    UpdateResolutionScaleMenu();
+
+    // A per-game override lives in that game's own config, which is written elsewhere
+    if (config && Settings::values.resolution_setup.UsingGlobal()) {
+        try {
+            config->SaveAllValues();
+        } catch (const std::exception& e) {
+            LOG_ERROR(Frontend, "Exception saving config: {}", e.what());
+        } catch (...) {
+            LOG_ERROR(Frontend, "Unknown exception saving config");
+        }
+    }
+
+    if (emulation_running) {
+        RestartForResolutionScale(setup);
+        return;
+    }
+
+    Settings::UpdateRescalingInfo();
+    if (system) {
+        system->ApplySettings();
+    }
+}
+
+void GMainWindow::RestartForResolutionScale(Settings::ResolutionSetup setup) {
+    // Restarting is the cheap way to pick up a new scale. Applying it in place would mean tearing
+    // down state that bakes the factor in at creation time:
+    //   - Vulkan::Image::ScaleUp refuses to reallocate an image that is already flagged rescaled,
+    //     and its cached blit framebuffers/views are never invalidated, so old surfaces would be
+    //     blitted with the new factor and come out mismatched
+    //   - the rescaling IR pass emits the scale numbers as literal immediates, and resolution is
+    //     not part of the pipeline key, so every compiled pipeline would need recompiling and the
+    //     disk cache would be poisoned unless the key learns about resolution
+    //   - the anti-alias passes, the cached samplers' anisotropy bump, and the GC memory budget
+    //     are all fixed at creation as well
+    // Doing it properly means one sync operation on the GPU thread that destroys every image,
+    // clears the pipeline cache and rebuilds those caches. See the TODO below.
+    // TODO: apply the new scale in place instead of restarting the game.
+
+    const bool was_per_game = !Settings::values.resolution_setup.UsingGlobal();
+
+    QMessageBox::StandardButton answer = QMessageBox::question(
+        this, tr("Apply Resolution Scale"),
+        tr("The resolution scale takes effect when the game starts.\n\nRestart the game now to "
+           "apply it? Unsaved progress will be lost."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+
+    if (answer != QMessageBox::Yes) {
+        statusBar()->showMessage(
+            tr("Resolution scale saved. It takes effect the next time a game is started."), 8000);
+        return;
+    }
+
+    if (system->GetExitLocked() && !ConfirmForceLockedExit()) {
+        statusBar()->showMessage(
+            tr("Resolution scale saved. It takes effect the next time a game is started."), 8000);
+        return;
+    }
+
+    // Make a copy since ShutdownGame edits game_path
+    const auto current_game = QString(current_game_path);
+    ShutdownGame();
+
+    // Shutting down restores the global state, which drops any per-game value written above, so
+    // write the choice again now that the setting is global again
+    Settings::values.resolution_setup.SetValue(setup);
+    UpdateResolutionScaleMenu();
+    if (config) {
+        try {
+            config->SaveAllValues();
+        } catch (const std::exception& e) {
+            LOG_ERROR(Frontend, "Exception saving config: {}", e.what());
+        } catch (...) {
+            LOG_ERROR(Frontend, "Unknown exception saving config");
+        }
+    }
+
+    if (was_per_game) {
+        // The title's own config is reapplied during boot and wins over what we just stored
+        statusBar()->showMessage(
+            tr("This game has its own resolution setting, which overrides this one. Change it in "
+               "the per-game configuration."),
+            10000);
+    }
+
+    BootGame(current_game, ApplicationAppletParameters());
+}
+
 void GMainWindow::OnConfigure() {
     const QString old_theme = UISettings::values.theme;
     DarkModeState old_dark_mode_state = UISettings::values.dark_mode_state;
     const bool old_discord_presence = UISettings::values.enable_discord_presence.GetValue();
     const auto old_language_index = Settings::values.language_index.GetValue();
-#ifdef __linux__
+#ifdef __unix__
     const bool old_gamemode = Settings::values.enable_gamemode.GetValue();
 #endif
 
@@ -4237,6 +4496,7 @@ void GMainWindow::OnConfigure() {
         RestoreUIState();
     }
     InitializeHotkeys();
+    UpdateResolutionScaleMenu();
 
     if (UISettings::values.theme != old_theme ||
         UISettings::values.dark_mode_state != old_dark_mode_state) {
@@ -4245,7 +4505,7 @@ void GMainWindow::OnConfigure() {
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
     }
-#ifdef __linux__
+#ifdef __unix__
     if (Settings::values.enable_gamemode.GetValue() != old_gamemode) {
         SetGamemodeEnabled(Settings::values.enable_gamemode.GetValue());
     }
@@ -4627,76 +4887,11 @@ void GMainWindow::OnInstallFirmware() {
         return;
     }
 
-    // Most firmware dumps ship as a ZIP archive, so accept either a .zip file
-    // or an already-unzipped folder instead of forcing the user to extract it
-    // first.
-    QMessageBox source_choice(this);
-    source_choice.setWindowTitle(tr("Install Firmware"));
-    source_choice.setText(tr("Install firmware from a ZIP archive or an unzipped folder?"));
-    QPushButton* zip_button = source_choice.addButton(tr("Choose ZIP File..."), QMessageBox::AcceptRole);
-    QPushButton* folder_button =
-        source_choice.addButton(tr("Choose Folder..."), QMessageBox::AcceptRole);
-    source_choice.addButton(QMessageBox::Cancel);
-    source_choice.exec();
-    QAbstractButton* clicked = source_choice.clickedButton();
-    if (clicked != zip_button && clicked != folder_button) {
+    const QString firmware_source_location = QFileDialog::getExistingDirectory(
+        this, tr("Select Dumped Firmware Source Location"), {}, QFileDialog::ShowDirsOnly);
+    if (firmware_source_location.isEmpty()) {
         return;
     }
-
-    QString firmware_source_location;
-    std::optional<std::filesystem::path> extracted_temp_dir;
-    if (clicked == zip_button) {
-        const QString zip_path = QFileDialog::getOpenFileName(
-            this, tr("Select Dumped Firmware ZIP"), {}, tr("Zipped Archives (*.zip)"));
-        if (zip_path.isEmpty()) {
-            return;
-        }
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        const fs::path tmp = fs::temp_directory_path(ec) / "suyu" / "firmware";
-        if (ec) {
-            QMessageBox::critical(this, tr("Firmware install failed"),
-                                  tr("Could not locate the system temporary directory."));
-            return;
-        }
-        fs::remove_all(tmp, ec);
-        ec.clear();
-        fs::create_directories(tmp, ec);
-        if (ec) {
-            QMessageBox::critical(this, tr("Firmware install failed"),
-                                  tr("Could not prepare a temporary directory for the firmware."));
-            return;
-        }
-        QFile zip_file(zip_path);
-        const QStringList extracted =
-            JlCompress::extractDir(&zip_file, QString::fromStdString(tmp.string()));
-        if (extracted.isEmpty()) {
-            fs::remove_all(tmp, ec);
-            QMessageBox::warning(this, tr("Firmware install failed"),
-                                 tr("Could not extract any files from the selected ZIP archive."));
-            return;
-        }
-        extracted_temp_dir = tmp;
-        firmware_source_location = QString::fromStdString(tmp.string());
-    } else {
-        firmware_source_location = QFileDialog::getExistingDirectory(
-            this, tr("Select Dumped Firmware Source Location"), {}, QFileDialog::ShowDirsOnly);
-        if (firmware_source_location.isEmpty()) {
-            return;
-        }
-    }
-    // Always clean up the temporary extraction directory, including on the
-    // early returns below.
-    SCOPE_EXIT {
-        if (extracted_temp_dir) {
-            std::error_code ec;
-            std::filesystem::remove_all(*extracted_temp_dir, ec);
-            if (ec) {
-                LOG_WARNING(Frontend, "Failed to clean up extracted firmware cache: {}",
-                            ec.message());
-            }
-        }
-    };
 
     QProgressDialog progress(tr("Installing Firmware..."), tr("Cancel"), 0, 100, this);
     progress.setWindowModality(Qt::WindowModal);
@@ -5107,6 +5302,9 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
         }
     }
 
+    // --- Social Sidebar dock (suppressed - social is inside GamerEnvironment now) ---
+    if (social_sidebar_dock_) social_sidebar_dock_->setVisible(false);
+
     // --- MCP Server (available in all modes) ---
     const bool allow_runtime_mcp = !emulation_running;
     if (allow_runtime_mcp && !mcp_server_) {
@@ -5157,6 +5355,17 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                 last_emu_speed_.load(std::memory_order_relaxed);
             state[QStringLiteral("shaders_building")] =
                 (emulation_running && system) ? system->GPU().ShaderNotify().ShadersBuilding() : 0;
+            const auto recomp = Core::GetRecompLiveStats();
+            state[QStringLiteral("static_backend_active")] = recomp.backend_active;
+            state[QStringLiteral("static_blocks")] = static_cast<qint64>(recomp.static_blocks);
+            state[QStringLiteral("jit_transitions")] =
+                static_cast<qint64>(recomp.jit_transitions);
+            state[QStringLiteral("forced_cutoff_pc")] =
+                QString::number(recomp.forced_cutoff_pc, 16);
+            state[QStringLiteral("forced_cutoff_blocks")] =
+                static_cast<qint64>(recomp.forced_cutoff_blocks);
+            state[QStringLiteral("jit_available")] = recomp.jit_available;
+            state[QStringLiteral("guard_v2_ready")] = Core::IsRecompCodeGuardReady();
             // TAS playback progress. A replayed script is a fixed workload, so
             // the honest CPU benchmark is how long a backend takes to reach the
             // last frame - comparing FPS at equal wall-clock compares two runs
@@ -5166,9 +5375,18 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                     input_subsystem->GetTas()->GetStatus();
                 state[QStringLiteral("tas_running")] =
                     tas_state == InputCommon::TasInput::TasState::Running;
+                state[QStringLiteral("tas_recording")] =
+                    tas_state == InputCommon::TasInput::TasState::Recording;
                 state[QStringLiteral("tas_frame")] = static_cast<qint64>(tas_frame);
                 state[QStringLiteral("tas_total_frames")] =
                     static_cast<qint64>(tas_lengths[0]);
+                const auto [completion_generation, completed_commands, completion_looping] =
+                    input_subsystem->GetTas()->GetCompletionStatus();
+                state[QStringLiteral("tas_completion_generation")] =
+                    static_cast<qint64>(completion_generation);
+                state[QStringLiteral("tas_completed_commands")] =
+                    static_cast<qint64>(completed_commands);
+                state[QStringLiteral("tas_completion_looping")] = completion_looping;
             }
             state[QStringLiteral("qt_ssl_available")] = qt_ssl_available_;
             state[QStringLiteral("qt_ssl_build_version")] = qt_ssl_build_version_;
@@ -5177,11 +5395,16 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
         });
     }
     if (allow_runtime_mcp && mcp_server_ && !mcp_server_->IsRunning()) {
-        if (!mcp_server_->Start(9742)) {
-            LOG_ERROR(Frontend, "MCP Server failed to start on port 9742: {}",
+        bool port_ok = false;
+        const int configured_port = qEnvironmentVariableIntValue("SUYU_MCP_PORT", &port_ok);
+        const quint16 mcp_port = port_ok && configured_port > 0 && configured_port <= 65535
+                                     ? static_cast<quint16>(configured_port)
+                                     : 9742;
+        if (!mcp_server_->Start(mcp_port)) {
+            LOG_ERROR(Frontend, "MCP Server failed to start on port {}: {}", mcp_port,
                       mcp_server_->GetLastErrorString().toStdString());
         } else {
-            LOG_INFO(Frontend, "MCP Server started on port 9742");
+            LOG_INFO(Frontend, "MCP Server started on port {}", mcp_port);
             const auto install_firmware_from_directory = [this](const QString& firmware_source_location) -> QJsonObject {
                 if (emu_thread != nullptr && emu_thread->IsRunning()) {
                     return QJsonObject{{QStringLiteral("success"), false},
@@ -5468,6 +5691,68 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                 });
 
             mcp_server_->RegisterTool(
+                QStringLiteral("capture_game_screenshot"),
+                QStringLiteral("Request a PNG screenshot from the active game renderer."),
+                QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("path"),
+                                          QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"),
+                                                       QStringLiteral("Absolute output PNG path")}}}}},
+                            {QStringLiteral("required"), QJsonArray{QStringLiteral("path")}}},
+                [this](const QJsonObject& params) -> QJsonObject {
+                    const QString output_path = params[QStringLiteral("path")].toString().trimmed();
+                    if (output_path.isEmpty()) {
+                        return QJsonObject{{QStringLiteral("success"), false},
+                                           {QStringLiteral("error"), QStringLiteral("path is required")}};
+                    }
+                    if (!emu_thread || !emu_thread->IsRunning() || !render_window) {
+                        return QJsonObject{{QStringLiteral("success"), false},
+                                           {QStringLiteral("error"),
+                                            QStringLiteral("No running game renderer is available")}};
+                    }
+                    const QFileInfo file_info(output_path);
+                    if (!QDir().mkpath(file_info.absolutePath())) {
+                        return QJsonObject{{QStringLiteral("success"), false},
+                                           {QStringLiteral("error"),
+                                            QStringLiteral("Could not create screenshot directory")},
+                                           {QStringLiteral("path"), output_path}};
+                    }
+                    render_window->CaptureScreenshot(output_path);
+                    return QJsonObject{{QStringLiteral("success"), true},
+                                       {QStringLiteral("requested"), true},
+                                       {QStringLiteral("path"), output_path}};
+                });
+
+            mcp_server_->RegisterTool(
+                QStringLiteral("get_aot_export_status"),
+                QStringLiteral("Get progress and the final result of a test-driven AOT export."),
+                QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}},
+                [](const QJsonObject&) -> QJsonObject {
+                    auto* dialog = qobject_cast<GameExportDialog*>(QApplication::activeModalWidget());
+                    if (!dialog) {
+                        return QJsonObject{{QStringLiteral("available"), false},
+                                           {QStringLiteral("error"),
+                                            QStringLiteral("No GameExportDialog is currently open")}};
+                    }
+                    return QJsonObject{{QStringLiteral("available"), true},
+                                       {QStringLiteral("running"),
+                                        dialog->IsExportInProgressForTesting()},
+                                       {QStringLiteral("done"), dialog->HasExportResultForTesting()},
+                                       {QStringLiteral("success"), dialog->ExportSucceededForTesting()},
+                                       {QStringLiteral("conflict"), dialog->ExportConflictForTesting()},
+                                       {QStringLiteral("progress"), dialog->ExportProgressForTesting()},
+                                       {QStringLiteral("status"), dialog->ExportStatusForTesting()},
+                                       {QStringLiteral("output_path"),
+                                        dialog->ExportOutputForTesting()},
+                                       {QStringLiteral("fallback_modules"),
+                                        QJsonArray::fromStringList(
+                                            dialog->FallbackModulesForTesting())},
+                                       {QStringLiteral("coverage_status"),
+                                        dialog->CoverageStatusForTesting()}};
+                });
+
+            mcp_server_->RegisterTool(
                 QStringLiteral("set_app_mode"),
                 QStringLiteral("Switch the active suyu interface mode to gamer, programmer, or hacker."),
                 QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
@@ -5720,7 +6005,11 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                                          {QStringLiteral("format"),
                                           QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                                                       {QStringLiteral("description"),
-                                                       QStringLiteral("aot_test_export only: 'source' or 'build'. Defaults to whatever the dialog's combo shows.")}}}}},
+                                                       QStringLiteral("aot_test_export only: 'source' or 'build'. Defaults to whatever the dialog's combo shows.")}}},
+                                         {QStringLiteral("backend"),
+                                          QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"),
+                                                       QStringLiteral("aot_test_export only: 'static', 'hybrid', or 'dynarmic'. Defaults to whatever the dialog's combo shows.")}}}}},
                             {QStringLiteral("required"), QJsonArray{QStringLiteral("action")}}},
                 [this](const QJsonObject& params) -> QJsonObject {
                     const QString action = params[QStringLiteral("action")].toString().trimmed().toLower();
@@ -5781,7 +6070,64 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                         const int format_index = fmt == QStringLiteral("build")   ? 1
                                                  : fmt == QStringLiteral("source") ? 0
                                                                                    : -1;
-                        dialog->TriggerExportForTesting(rom_path, output_dir, format_index);
+                        // Return the RPC response before the long export begins.
+                        // The caller polls get_aot_export_status while OnExport
+                        // pumps the nested Qt event loop.
+                        // RecompileBackend values: 0 = suyu static, 1 = Hybrid AOT + JIT,
+                        // 2 = Dynarmic JIT. Without this the harness could only
+                        // ever drive whichever backend the dialog opened on.
+                        const QString backend_name =
+                            params[QStringLiteral("backend")].toString().trimmed().toLower();
+                        const int backend_index =
+                            backend_name == QStringLiteral("static")     ? 0
+                            : backend_name == QStringLiteral("hybrid")   ? 1
+                            : backend_name == QStringLiteral("dynarmic") ? 2
+                                                                         : -1;
+                        const int full_scan = params.contains(QStringLiteral("full_scan"))
+                                                  ? (params[QStringLiteral("full_scan")].toBool() ? 1 : 0)
+                                                  : -1;
+                        const auto app_version =
+                            static_cast<quint32>(params[QStringLiteral("app_version")].toInteger());
+                        const QString display_version =
+                            params[QStringLiteral("display_version")].toString();
+                        // Headless runs never answer a prompt: an existing destination
+                        // is a reported conflict unless the caller chooses otherwise.
+                        GameExportDialog::TestExportOptions options;
+                        const QString conflict =
+                            params[QStringLiteral("conflict")].toString().trimmed().toLower();
+                        options.conflict =
+                            conflict == QStringLiteral("keep_both")
+                                ? Common::PackagePolicy::ConflictPolicy::KeepBoth
+                            : conflict == QStringLiteral("replace")
+                                ? Common::PackagePolicy::ConflictPolicy::ReplaceWithBackup
+                                : Common::PackagePolicy::ConflictPolicy::Fail;
+                        const auto tri_state = [&params](const char* key) {
+                            const QString name = QString::fromLatin1(key);
+                            return params.contains(name) ? (params[name].toBool() ? 1 : 0) : -1;
+                        };
+                        options.include_save = tri_state("include_save");
+                        options.include_shader = tri_state("include_shader");
+                        options.include_config = tri_state("include_config");
+                        options.fail_at = params[QStringLiteral("fail_at")].toString().trimmed();
+                        dialog->SetTestExportOptions(options);
+                        QTimer::singleShot(0, dialog, [dialog, rom_path, output_dir, format_index,
+                                                       backend_index, full_scan, app_version,
+                                                       display_version] {
+                            dialog->TriggerExportForTesting(rom_path, output_dir, format_index,
+                                                            backend_index, full_scan, app_version,
+                                                            display_version);
+                        });
+                    } else if (action == QStringLiteral("aot_select_rom")) {
+                        // Test-only: select a ROM in the open GameExportDialog without
+                        // exporting, so its Update and Coverage rows can be read back
+                        // through get_aot_export_status.
+                        auto* dialog = qobject_cast<GameExportDialog*>(QApplication::activeModalWidget());
+                        const QString rom_path = params[QStringLiteral("rom_path")].toString().trimmed();
+                        if (!dialog || rom_path.isEmpty()) {
+                            return QJsonObject{{QStringLiteral("success"), false},
+                                               {QStringLiteral("error"), QStringLiteral("Needs an open GameExportDialog and rom_path")}};
+                        }
+                        dialog->SetRomPath(rom_path);
                     } else if (action == QStringLiteral("nintendo_test_one_click")) {
                         // Test-only: directly invoke the One-Click Sign In
                         // handler on whatever NintendoAccountDialog is
@@ -5804,13 +6150,17 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
 
             mcp_server_->RegisterTool(
                 QStringLiteral("launch_game_path"),
-                QStringLiteral("Launch a local ROM or deconstructed game directory by absolute path."),
+                QStringLiteral("Launch a local ROM or deconstructed game directory, optionally arming TAS at frame zero."),
                 QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
                             {QStringLiteral("properties"),
                              QJsonObject{{QStringLiteral("path"),
                                           QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                                                       {QStringLiteral("description"),
-                                                       QStringLiteral("Absolute path to a ROM file or game directory")}}}}},
+                                                       QStringLiteral("Absolute path to a ROM file or game directory")}}},
+                                         {QStringLiteral("tas_mode"),
+                                          QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"),
+                                                       QStringLiteral("Optional boot-synchronized TAS mode: record or playback")}}}}},
                             {QStringLiteral("required"), QJsonArray{QStringLiteral("path")}}},
                 [this](const QJsonObject& params) -> QJsonObject {
                     if (emulation_running) {
@@ -5828,9 +6178,30 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                                            {QStringLiteral("path"), path}};
                     }
 
-                    BootGame(path, ApplicationAppletParameters());
+                    const QString tas_mode_name =
+                        params[QStringLiteral("tas_mode")].toString().trimmed().toLower();
+                    auto tas_boot_mode = InputCommon::TasInput::TasBootMode::None;
+                    if (tas_mode_name == QStringLiteral("record")) {
+                        tas_boot_mode = InputCommon::TasInput::TasBootMode::Recording;
+                    } else if (tas_mode_name == QStringLiteral("playback")) {
+                        tas_boot_mode = InputCommon::TasInput::TasBootMode::Playback;
+                    } else if (!tas_mode_name.isEmpty()) {
+                        return QJsonObject{{QStringLiteral("success"), false},
+                                           {QStringLiteral("error"),
+                                            QStringLiteral("tas_mode must be record or playback")}};
+                    }
+                    if (tas_boot_mode != InputCommon::TasInput::TasBootMode::None &&
+                        !Settings::values.tas_enable.GetValue()) {
+                        return QJsonObject{{QStringLiteral("success"), false},
+                                           {QStringLiteral("error"),
+                                            QStringLiteral("TAS is disabled in configuration")}};
+                    }
+
+                    BootGame(path, ApplicationAppletParameters(), StartGameType::Normal, false,
+                             tas_boot_mode);
                     return QJsonObject{{QStringLiteral("success"), emulation_running},
                                        {QStringLiteral("path"), path},
+                                       {QStringLiteral("tas_mode"), tas_mode_name},
                                        {QStringLiteral("emu_running"), emulation_running}};
                 });
 
@@ -6187,8 +6558,13 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
         microProfileDialog->setVisible(show_debug);
     if (waitTreeWidget)
         waitTreeWidget->setVisible(show_debug);
-    if (controller_dialog)
-        controller_dialog->setVisible(show_debug);
+    // The controller view is hidden with the rest of the debug panes but never
+    // forced open with them. It covers a corner of the window and is only of
+    // use while actually testing input, and forcing it visible here overrode
+    // the user's own toggle - View -> Debugging -> Controller P1 - every time
+    // the layout was applied, which is on every launch into Hacker mode.
+    if (controller_dialog && !show_debug)
+        controller_dialog->setVisible(false);
 
     // Persist the active mode so it can be queried elsewhere
     ModeSelector::SaveMode(mode);
@@ -6219,7 +6595,10 @@ static int CountPlayableLibraryEntries(QAbstractItemModel* model) {
         for (int row = 0; row < rows; ++row) {
             const QModelIndex idx = model->index(row, 0, parent);
             const QString path = idx.data(kPathRole).toString();
-            if (!path.isEmpty() && !path.startsWith(QStringLiteral("owned://")) &&
+            const bool is_game =
+                idx.data(GameListItem::TypeRole).value<GameListItemType>() ==
+                GameListItemType::Game;
+            if (is_game && !path.isEmpty() && !path.startsWith(QStringLiteral("owned://")) &&
                 QFileInfo(path).isFile()) {
                 ++count;
             }
@@ -6289,7 +6668,11 @@ void GMainWindow::OnExportGame() {
                     const QModelIndex idx = model->index(row, 0, parent);
                     const QString game_path = idx.data(kPathRole).toString();
                     const QFileInfo game_info(game_path);
-                    if (!game_path.isEmpty() && !game_path.startsWith(QStringLiteral("owned://")) &&
+                    const bool is_game =
+                        idx.data(GameListItem::TypeRole).value<GameListItemType>() ==
+                        GameListItemType::Game;
+                    if (is_game && !game_path.isEmpty() &&
+                        !game_path.startsWith(QStringLiteral("owned://")) &&
                         game_info.exists() && game_info.isFile()) {
                         const QString title = idx.data(kTitleRole).toString().trimmed().isEmpty()
                                                   ? idx.data(Qt::DisplayRole).toString()
@@ -6348,6 +6731,9 @@ void GMainWindow::OnExportGame() {
         }
     }
     dialog.exec();
+    if (game_list) {
+        game_list->PopulateAsync(UISettings::values.game_dirs);
+    }
 }
 
 void GMainWindow::OnLaunchRecompiledBuild(const QString& game_name,
@@ -6412,6 +6798,119 @@ void GMainWindow::OnLaunchRecompiledBuild(const QString& game_name,
     statusBar()->showMessage(tr("Launched recompiled build (pid %1)").arg(pid), 5000);
 }
 
+void GMainWindow::OnLaunchStaticBuild(const QString& executable) {
+    const QFileInfo build(executable);
+    if (!build.isFile()) {
+        QMessageBox::warning(this, tr("Static Build"),
+                             tr("The static build no longer exists:\n%1").arg(executable));
+        return;
+    }
+
+    // The Static Builds library predates hosted title-ID bundles and points at
+    // package launchers. Those executables may contain an older statically
+    // linked image, so launching them bypasses the current emitter, ABI and
+    // manifest checks. When the export records its source title, open that
+    // title in this host instead; LoadROM will select the current cached bundle
+    // before creating the guest process.
+    // Current packages record only a title and file name; the full path of the game
+    // file stays in this suyu's settings, found through the package's export ID. Packages
+    // from before that carried the path in game_source.txt.
+    QString recorded_source = GameExportDialog::RecordedExportSource(build.absolutePath());
+    QFile source_reference(build.absolutePath() + QDir::separator() +
+                           QStringLiteral("game_source.txt"));
+    if (recorded_source.isEmpty() &&
+        source_reference.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString line = QString::fromUtf8(source_reference.readLine()).trimmed();
+        const QString prefix = QStringLiteral("Recompiled from: ");
+        if (line.startsWith(prefix)) {
+            recorded_source = line.mid(prefix.size());
+        }
+    }
+    {
+        if (!recorded_source.isEmpty()) {
+            const QString source_path = QDir::fromNativeSeparators(recorded_source);
+            if (QFileInfo::exists(source_path)) {
+                QString launch_path = source_path;
+                u64 hosted_program_id = 0;
+                s32 hosted_program_index = 0;
+                const auto source_file =
+                    Core::GetGameFileFromPath(vfs, source_path.toUtf8().constData());
+                const auto source_loader = Loader::GetLoader(*system, source_file);
+                u64 source_title_id = 0;
+                if (source_loader &&
+                    source_loader->ReadProgramId(source_title_id) == Loader::ResultStatus::Success) {
+                    const u64 base_title_id = FileSys::GetBaseTitleID(source_title_id);
+                    const bool source_is_update = (source_title_id & 0x800) != 0;
+                    if (source_is_update) {
+                        hosted_program_id = base_title_id;
+                        hosted_program_index =
+                            static_cast<s32>(source_title_id & FileSys::AOC_TITLE_ID_MASK);
+                        // An export may have used an update NSP because that is
+                        // the AArch64 code that actually runs. The NSP itself is
+                        // not bootable (Error 60); find the corresponding base
+                        // application in the populated game list and let suyu's
+                        // normal patch manager apply the installed update.
+                        std::function<QString(QStandardItem*)> find_base_game =
+                            [&](QStandardItem* parent) -> QString {
+                            for (int row = 0; row < parent->rowCount(); ++row) {
+                                QStandardItem* item = parent->child(row, GameList::COLUMN_NAME);
+                                if (!item) {
+                                    continue;
+                                }
+                                if (item->data(GameListItem::TypeRole).value<GameListItemType>() ==
+                                        GameListItemType::Game &&
+                                    item->data(GameListItemPath::ProgramIdRole).toULongLong() ==
+                                        base_title_id) {
+                                    const QString candidate =
+                                        item->data(GameListItemPath::FullPathRole).toString();
+                                    if (QFileInfo::exists(candidate)) {
+                                        return candidate;
+                                    }
+                                }
+                                if (const QString nested = find_base_game(item); !nested.isEmpty()) {
+                                    return nested;
+                                }
+                            }
+                            return {};
+                        };
+                        launch_path = find_base_game(game_list->GetModel()->invisibleRootItem());
+                        if (launch_path.isEmpty()) {
+                            QMessageBox::warning(
+                                this, tr("Static Build"),
+                                tr("This AOT build was exported from an update, but its base "
+                                   "application is not present in the game library."));
+                            return;
+                        }
+                    }
+                }
+                LOG_INFO(Frontend, "Launching static library entry through hosted AOT: {}",
+                         launch_path.toStdString());
+                auto hosted_params = ApplicationAppletParameters();
+                hosted_params.program_id = hosted_program_id;
+                hosted_params.program_index = hosted_program_index;
+                BootGame(launch_path, hosted_params, StartGameType::Normal, true);
+                return;
+            }
+            LOG_WARNING(Frontend,
+                        "Static build source no longer exists; launching its portable standalone "
+                        "executable instead: {}",
+                        source_path.toStdString());
+        }
+    }
+
+    qint64 pid = 0;
+    if (!QProcess::startDetached(build.absoluteFilePath(), QStringList{}, build.absolutePath(),
+                                 &pid)) {
+        QMessageBox::critical(this, tr("Static Build"),
+                              tr("Could not start the static build:\n%1").arg(executable));
+        return;
+    }
+
+    LOG_INFO(Frontend, "Launched static library build '{}' (pid {})",
+             executable.toStdString(), pid);
+    statusBar()->showMessage(tr("Launched static build (pid %1)").arg(pid), 5000);
+}
+
 void GMainWindow::RunFirstRunSetupIfNeeded() {
     QSettings settings(QStringLiteral("suyu"), QStringLiteral("suyu"));
     if (settings.value(QStringLiteral("first_run_done"), false).toBool()) {
@@ -6423,7 +6922,7 @@ void GMainWindow::RunFirstRunSetupIfNeeded() {
     settings.setValue(QStringLiteral("first_run_done"), true);
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Welcome to drippu"));
+    dialog.setWindowTitle(tr("Welcome to suyu"));
     auto* layout = new QVBoxLayout(&dialog);
 
     auto* heading = new QLabel(tr("<h2>Let's get you set up</h2>"), &dialog);
@@ -6486,15 +6985,45 @@ namespace {
         std::string name;
         Core::RecompLookupFn lookup;
         void (*set_base)(u64);
+        Core::RecompBlockFn run_slice;
         // Hands out the image's block index so the dispatcher can do the lookup
         // itself instead of calling across the shared-object boundary for it.
         int (*get_index)(u64*, u64*, Core::RecompBlockFn**);
-        const suyu::recomp::RecompImageAbi* abi = nullptr;
         u64 base = 0;
+        unsigned (*guard_v2)(unsigned) = nullptr;
+        unsigned image_abi = 0;
     };
 std::vector<QLibrary*> loaded_images;
 std::vector<RecompImage> loaded_records;
-suyu::recomp::RecompModuleMap loaded_map;
+constexpr unsigned CurrentRecompImageAbi = 5;
+// ABI 6 is ABI 5 plus the FM1 page-table fast path; exports produce it unless
+// SUYU_AOT_FASTMEM=0. A bundle is one ABI or the other, never mixed.
+constexpr unsigned FastmemRecompImageAbi = 6;
+
+// Off unless asked for: this sits on the dispatch path, which runs tens of
+// millions of times a second.
+std::string miss_record_dir;
+std::mutex miss_mutex;
+std::map<std::string, std::set<u64>> recorded_misses;
+
+void RecordMiss(const std::string& module, u64 offset) {
+    std::scoped_lock lock{miss_mutex};
+    auto& set = recorded_misses[module];
+    if (set.size() >= 65536 || !set.insert(offset).second) {
+        return;
+    }
+    // Written out as each new address first appears rather than at exit: the
+    // process is stopped with a signal at the end of a benchmark, and an atexit
+    // handler is not guaranteed to see that.
+    QDir().mkpath(QString::fromStdString(miss_record_dir));
+    for (const auto& [name, offsets] : recorded_misses) {
+        std::ofstream out(miss_record_dir + "/" + name + ".roots");
+        for (u64 value : offsets) {
+            out << std::hex << value << "\n";
+        }
+    }
+    LOG_INFO(Frontend, "uncovered entry point {}+{:#x}", module, offset);
+}
 
 // A compact, sorted view of the records above. The dispatcher runs tens of
 // millions of times a second, and a RecompImage is ~56 bytes with a std::string
@@ -6503,6 +7032,7 @@ suyu::recomp::RecompModuleMap loaded_map;
 struct OwnerEntry {
     u64 base;
     Core::RecompLookupFn lookup;
+    Core::RecompBlockFn run_slice;
     // A direct view of the image's block index. Hitting it is a bounds check and
     // one load; missing it falls back to `lookup`, which also covers addresses
     // outside the indexed range.
@@ -6529,116 +7059,56 @@ void RebuildOwnerTable() {
             hi = 0;
             idx = nullptr;
         }
-        owner_entries[n++] = OwnerEntry{r.base, r.lookup, lo, hi, idx, static_cast<int>(k)};
+        owner_entries[n++] =
+            OwnerEntry{r.base, r.lookup, r.run_slice, lo, hi, idx, static_cast<int>(k)};
     }
     std::sort(owner_entries.begin(), owner_entries.begin() + n,
               [](const OwnerEntry& a, const OwnerEntry& b) { return a.base < b.base; });
     owner_count = n;
 }
-
-using ExpectedBuildIds =
-    std::unordered_map<std::string, std::array<uint8_t, suyu::recomp::kRecompBuildIdSize>>;
-
-/// Prefer identities from real NSO bytes (live guest / ExeFS content). Never
-/// use an adjacent aot_manifest.json alone — that file is written beside the
-/// images and can agree with a stale export.
-ExpectedBuildIds LoadExpectedBuildIdsFromNsoDir(const QString& exefs_dir) {
-    ExpectedBuildIds out;
-    QDir dir(exefs_dir);
-    if (!dir.exists()) {
-        return out;
-    }
-    const QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::Readable);
-    for (const QFileInfo& info : files) {
-        QFile f(info.absoluteFilePath());
-        if (!f.open(QIODevice::ReadOnly)) {
-            continue;
-        }
-        const QByteArray bytes = f.read(0x60);
-        std::array<uint8_t, suyu::recomp::kRecompBuildIdSize> id{};
-        if (!suyu::recomp::ReadNsoBuildId(bytes.constData(), static_cast<size_t>(bytes.size()),
-                                         id.data())) {
-            continue;
-        }
-        out.emplace(info.fileName().toStdString(), id);
-    }
-    return out;
-}
-
-ExpectedBuildIds LoadExpectedBuildIds(const QString& image_dir, const QString& game_path = {}) {
-    // 1) ExeFS next to the ROM being launched (package layout: <rom_dir>/aot_cache/exefs).
-    if (!game_path.isEmpty()) {
-        const QString rom_dir = QFileInfo(game_path).absolutePath();
-        const QStringList live_candidates = {
-            rom_dir + QStringLiteral("/aot_cache/exefs"),
-            rom_dir + QStringLiteral("/exefs"),
-        };
-        for (const QString& candidate : live_candidates) {
-            ExpectedBuildIds live = LoadExpectedBuildIdsFromNsoDir(candidate);
-            if (!live.empty()) {
-                return live;
-            }
-        }
-    }
-    // 2) ExeFS content shipped with the recompiled tree (NSO files, not JSON).
-    const QStringList nso_candidates = {
-        QDir(image_dir).absoluteFilePath(QStringLiteral("../exefs")),
-        QDir(image_dir).absoluteFilePath(QStringLiteral("../../exefs")),
-        QDir(image_dir).absoluteFilePath(QStringLiteral("exefs")),
-    };
-    for (const QString& candidate : nso_candidates) {
-        ExpectedBuildIds from_nso = LoadExpectedBuildIdsFromNsoDir(candidate);
-        if (!from_nso.empty()) {
-            return from_nso;
-        }
-    }
-    return {};
-}
-
-QDir SkipCmakeBuildFolders(QDir dir) {
-    while (dir.dirName() == QStringLiteral("Release") ||
-           dir.dirName() == QStringLiteral("Debug") ||
-           dir.dirName() == QStringLiteral("build")) {
-        if (!dir.cdUp()) {
-            break;
-        }
-    }
-    return dir;
-}
 } // Anonymous namespace
 
 void GMainWindow::UnloadRecompiledImages() {
     Core::SetRecompLookup(nullptr);
+    Core::SetRecompLongSlices(false);
     for (auto* lib : loaded_images) {
         lib->unload();
         lib->deleteLater();
     }
     loaded_images.clear();
     loaded_records.clear();
-    loaded_map = {};
     owner_count = 0;
+    auto_loaded_recompiled_title_id = 0;
 }
 
 bool GMainWindow::RecompiledImagesLoaded() const {
     return !loaded_images.empty();
 }
 
-QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path) {
+QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path, u64 title_id) {
     // Every export package layout - Windows package dir, Linux AppDir usr/bin,
     // macOS Contents/Resources - puts aot_cache beside the bundled ROM, so the
     // ROM's own directory is the only place worth looking.
     const QString base = QFileInfo(game_path).absolutePath();
-    const QStringList candidates = {
+    QStringList candidates;
+    if (title_id != 0) {
+        candidates.append(QString::fromStdString(Common::FS::PathToUTF8String(
+            Common::FS::GetSuyuPath(Common::FS::SuyuPath::CacheDir) / "aot" /
+            fmt::format("{:016X}", title_id))));
+    }
+    candidates.append({
         base + QStringLiteral("/aot_cache/recompiled"),
         base + QStringLiteral("/recompiled"),
-    };
+    });
 
 #ifdef _WIN32
-    const QString pattern = QStringLiteral("*.dll");
+    const QStringList patterns{QStringLiteral("recompiled_*.dll")};
 #elif defined(__APPLE__)
-    const QString pattern = QStringLiteral("*.dylib");
+    const QStringList patterns{QStringLiteral("recompiled_*.dylib"),
+                               QStringLiteral("librecompiled_*.dylib")};
 #else
-    const QString pattern = QStringLiteral("*.so");
+    const QStringList patterns{QStringLiteral("recompiled_*.so"),
+                               QStringLiteral("librecompiled_*.so")};
 #endif
 
     for (const QString& candidate : candidates) {
@@ -6649,7 +7119,7 @@ QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path) {
         // sources until someone builds it. Pointing the loader at an unbuilt
         // tree would just log a failure, so treat "no built image" as "no
         // images" and let the game boot on the JIT.
-        QDirIterator probe(candidate, {pattern}, QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator probe(candidate, patterns, QDir::Files, QDirIterator::Subdirectories);
         if (probe.hasNext()) {
             return candidate;
         }
@@ -6673,79 +7143,302 @@ void GMainWindow::EnterSingleGameMode() {
 // dispatcher. Returns the number of images loaded, 0 on failure - the caller
 // decides whether that deserves a dialog, because the single-game launcher
 // path runs unattended and must not stop on a modal.
-int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, const QString& game_path) {
+int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_current_abi,
+                                           u64 expected_title_id) {
 #ifdef _WIN32
-    const QString pattern = QStringLiteral("*.dll");
+    const QStringList patterns{QStringLiteral("recompiled_*.dll")};
 #elif defined(__APPLE__)
-    const QString pattern = QStringLiteral("*.dylib");
+    const QStringList patterns{QStringLiteral("recompiled_*.dylib"),
+                               QStringLiteral("librecompiled_*.dylib")};
 #else
-    const QString pattern = QStringLiteral("*.so");
+    const QStringList patterns{QStringLiteral("recompiled_*.so"),
+                               QStringLiteral("librecompiled_*.so")};
 #endif
 
-    QDirIterator it(dir, {pattern}, QDir::Files, QDirIterator::Subdirectories);
-    std::vector<QLibrary*> found;
-    std::vector<RecompImage> records;
-    suyu::recomp::RecompModuleMap pending;
-    // Identities must come from ExeFS/NSO content for the title being launched,
-    // not from an adjacent JSON manifest that can agree with stale images.
-    const ExpectedBuildIds expected = LoadExpectedBuildIds(dir, game_path);
-    bool rejected = false;
-    while (it.hasNext()) {
-        auto* lib = new QLibrary(it.next(), this);
-        if (!lib->load()) {
-            lib->deleteLater();
-            continue;
-        }
-        suyu::recomp::RecompImageExports ex{};
-        ex.lookup = reinterpret_cast<suyu::recomp::RecompImageLookupFn>(
-            lib->resolve("recomp_image_lookup"));
-        if (!ex.lookup) {
-            lib->unload();
-            lib->deleteLater();
-            continue;
-        }
-        ex.set_base = reinterpret_cast<suyu::recomp::RecompImageSetBaseFn>(
-            lib->resolve("recomp_image_set_base"));
-        ex.abi = reinterpret_cast<suyu::recomp::RecompImageAbiFn>(lib->resolve("recomp_image_abi"));
+    const auto refuse_bundle = [&](const QString& reason) {
+        LOG_WARNING(Frontend, "Refusing automatic AOT bundle {}: {}", dir.toStdString(),
+                    reason.toStdString());
+        return 0;
+    };
+    // Set from bundle.json when there is one, otherwise from the first image;
+    // every image must then report the same ABI.
+    unsigned expected_bundle_abi = 0;
+    // FPX1 is all or nothing across a bundle (-1: no ABI 6 image yet).
+    int bundle_fpx = -1;
+    const auto layout = Core::GetRecompFastmemLayout();
 
-        suyu::recomp::ImageExpect expect{};
-        expect.require_build_id = true;
-        if (ex.abi) {
-            if (const suyu::recomp::RecompImageAbi* abi = ex.abi()) {
-                const auto hit = expected.find(abi->module_name);
-                if (hit != expected.end()) {
-                    expect.build_id = hit->second.data();
+    QStringList image_paths;
+    if (expected_title_id != 0) {
+        QFile manifest_file(QDir(dir).filePath(QStringLiteral("bundle.json")));
+        if (!manifest_file.open(QIODevice::ReadOnly)) {
+            return refuse_bundle(QStringLiteral("bundle.json is missing or unreadable"));
+        }
+        QJsonParseError parse_error;
+        const QJsonDocument manifest =
+            QJsonDocument::fromJson(manifest_file.readAll(), &parse_error);
+        if (parse_error.error != QJsonParseError::NoError || !manifest.isObject()) {
+            return refuse_bundle(QStringLiteral("bundle.json is invalid: %1")
+                                     .arg(parse_error.errorString()));
+        }
+        const QJsonObject root = manifest.object();
+        const QString expected_title =
+            QString::fromStdString(fmt::format("{:016X}", expected_title_id));
+        if (root.value(QStringLiteral("title_id"))
+                .toString()
+                .compare(expected_title, Qt::CaseInsensitive) != 0) {
+            return refuse_bundle(QStringLiteral("manifest title ID does not match %1")
+                                     .arg(expected_title));
+        }
+        const int manifest_abi = root.value(QStringLiteral("image_abi")).toInt();
+        if (manifest_abi != static_cast<int>(CurrentRecompImageAbi) &&
+            manifest_abi != static_cast<int>(FastmemRecompImageAbi)) {
+            return refuse_bundle(QStringLiteral("manifest image ABI is not %1 or %2")
+                                     .arg(CurrentRecompImageAbi)
+                                     .arg(FastmemRecompImageAbi));
+        }
+        expected_bundle_abi = static_cast<unsigned>(manifest_abi);
+        const QJsonArray images = root.value(QStringLiteral("images")).toArray();
+        if (images.isEmpty()) {
+            return refuse_bundle(QStringLiteral("manifest contains no images"));
+        }
+
+        const QString canonical_root = QFileInfo(dir).canonicalFilePath();
+        if (canonical_root.isEmpty()) {
+            return refuse_bundle(QStringLiteral("bundle directory cannot be resolved"));
+        }
+        const QString root_prefix = QDir::fromNativeSeparators(canonical_root) + QLatin1Char('/');
+#ifdef _WIN32
+        constexpr auto manifest_path_case = Qt::CaseInsensitive;
+#else
+        constexpr auto manifest_path_case = Qt::CaseSensitive;
+#endif
+        for (const QJsonValue& value : images) {
+            if (!value.isObject()) {
+                return refuse_bundle(QStringLiteral("manifest image entry is not an object"));
+            }
+            const QJsonObject image = value.toObject();
+            const QString relative = image.value(QStringLiteral("file")).toString();
+            const QString cleaned = QDir::cleanPath(relative);
+            if (relative.isEmpty() || QDir::isAbsolutePath(relative) ||
+                cleaned == QStringLiteral("..") ||
+                cleaned.startsWith(QStringLiteral("../")) ||
+                cleaned.startsWith(QStringLiteral("..\\"))) {
+                return refuse_bundle(QStringLiteral("manifest contains an unsafe image path"));
+            }
+            const QFileInfo file_info(QDir(canonical_root).filePath(cleaned));
+            const QString canonical_image = file_info.canonicalFilePath();
+            if (canonical_image.isEmpty() || !file_info.isFile() ||
+                !QDir::fromNativeSeparators(canonical_image)
+                     .startsWith(root_prefix, manifest_path_case)) {
+                return refuse_bundle(QStringLiteral("manifest image is missing or outside bundle: %1")
+                                         .arg(relative));
+            }
+            if (std::any_of(image_paths.cbegin(), image_paths.cend(),
+                            [&](const QString& prior) {
+                                return prior.compare(canonical_image, manifest_path_case) == 0;
+                            })) {
+                return refuse_bundle(QStringLiteral("manifest lists an image more than once: %1")
+                                         .arg(relative));
+            }
+            if (image.value(QStringLiteral("bytes")).toDouble(-1) !=
+                static_cast<double>(file_info.size())) {
+                return refuse_bundle(QStringLiteral("image size does not match manifest: %1")
+                                         .arg(relative));
+            }
+            const QString expected_hash =
+                image.value(QStringLiteral("sha256")).toString().toLower();
+            if (expected_hash.size() != 64) {
+                return refuse_bundle(QStringLiteral("manifest SHA-256 is invalid: %1")
+                                         .arg(relative));
+            }
+            QFile image_file(canonical_image);
+            if (!image_file.open(QIODevice::ReadOnly)) {
+                return refuse_bundle(QStringLiteral("image cannot be read: %1").arg(relative));
+            }
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            while (!image_file.atEnd()) {
+                const QByteArray chunk = image_file.read(1024 * 1024);
+                if (chunk.isEmpty() && image_file.error() != QFileDevice::NoError) {
+                    return refuse_bundle(QStringLiteral("image read failed: %1").arg(relative));
                 }
+                hash.addData(chunk);
+            }
+            if (QString::fromLatin1(hash.result().toHex()).compare(expected_hash,
+                                                                   Qt::CaseInsensitive) != 0) {
+                return refuse_bundle(QStringLiteral("image SHA-256 does not match manifest: %1")
+                                         .arg(relative));
+            }
+            image_paths.append(canonical_image);
+        }
+
+        QStringList actual_images;
+        QDirIterator actual_it(dir, patterns, QDir::Files, QDirIterator::Subdirectories);
+        while (actual_it.hasNext()) {
+            const QString actual = QFileInfo(actual_it.next()).canonicalFilePath();
+            if (!actual.isEmpty()) {
+                actual_images.append(actual);
             }
         }
-        const suyu::recomp::ImageReject reason =
-            suyu::recomp::PlaceLoadedModule(pending, ex, expect);
-        if (reason != suyu::recomp::ImageReject::Ok) {
-            LOG_ERROR(Frontend, "Rejected recompiled image {}: {}",
-                      lib->fileName().toStdString(), suyu::recomp::ImageRejectName(reason));
-            rejected = true;
-            lib->unload();
-            lib->deleteLater();
-            continue;
+        if (actual_images.size() != image_paths.size()) {
+            return refuse_bundle(QStringLiteral("manifest image set is incomplete or has extras"));
         }
-
-        found.push_back(lib);
-
-        QDir owner = SkipCmakeBuildFolders(QFileInfo(lib->fileName()).absoluteDir());
-        auto* get_index = reinterpret_cast<int (*)(u64*, u64*, Core::RecompBlockFn**)>(
-            lib->resolve("recomp_image_index"));
-        const suyu::recomp::RecompImageAbi* abi = ex.abi ? ex.abi() : nullptr;
-        records.push_back(RecompImage{owner.dirName().toStdString(),
-                                      reinterpret_cast<Core::RecompLookupFn>(ex.lookup),
-                                      ex.set_base, get_index, abi, 0});
+        for (const QString& actual : actual_images) {
+            if (std::none_of(image_paths.cbegin(), image_paths.cend(),
+                             [&](const QString& expected) {
+                                 return expected.compare(actual, manifest_path_case) == 0;
+                             })) {
+                return refuse_bundle(QStringLiteral("image is not listed in manifest: %1")
+                                         .arg(actual));
+            }
+        }
+    } else {
+        QDirIterator it(dir, patterns, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            image_paths.append(it.next());
+        }
     }
 
-    if (rejected) {
-        for (auto* lib : found) {
+    std::vector<QLibrary*> found;
+    std::vector<RecompImage> records;
+    // ABI 6 GG1 handshakes, handed over once the bundle is accepted.
+    std::vector<Core::RecompGuardGen::Module> guard_gen_modules;
+    const auto discard_found = [&] {
+        for (auto* prior : found) {
+            prior->unload();
+            prior->deleteLater();
+        }
+        found.clear();
+        records.clear();
+        guard_gen_modules.clear();
+    };
+    for (const QString& image_path : image_paths) {
+        auto* lib = new QLibrary(image_path, this);
+        if (!lib->load()) {
+            const QString error = lib->errorString();
+            lib->deleteLater();
+            if (require_current_abi) {
+                discard_found();
+                return refuse_bundle(QStringLiteral("image failed to load: %1 (%2)")
+                                         .arg(image_path, error));
+            }
+            continue;
+        }
+        const auto fn =
+            reinterpret_cast<Core::RecompLookupFn>(lib->resolve("recomp_image_lookup"));
+        if (!fn) {
             lib->unload();
             lib->deleteLater();
+            if (require_current_abi) {
+                discard_found();
+                return refuse_bundle(QStringLiteral("image lacks recomp_image_lookup: %1")
+                                         .arg(image_path));
+            }
+            continue;
         }
-        return 0;
+        auto* image_abi = reinterpret_cast<unsigned (*)()>(lib->resolve("recomp_image_abi"));
+        const unsigned abi = image_abi ? image_abi() : 0;
+        auto* guard_v2 = reinterpret_cast<unsigned (*)(unsigned)>(
+            lib->resolve("recomp_image_guard_v2"));
+        bool abi_ok = (abi == CurrentRecompImageAbi || abi == FastmemRecompImageAbi) && guard_v2 &&
+                      (expected_bundle_abi == 0 || abi == expected_bundle_abi);
+        if (abi_ok && abi == FastmemRecompImageAbi) {
+            // FM1 folds the host page table layout and the context offsets into
+            // the module; it has to agree with this host's.
+            auto* features =
+                reinterpret_cast<unsigned (*)()>(lib->resolve("recomp_image_features"));
+            auto* fastmem_v1 = reinterpret_cast<unsigned (*)(u32, u32, u64, u32, u32)>(
+                lib->resolve("recomp_image_fastmem_v1"));
+            // A feature bit is a requirement on the host: refuse any this host
+            // does not implement, before trusting any other handshake.
+            if (const u32 unknown =
+                    features ? Core::RecompImageFeature::Unsupported(features()) : 0) {
+                LOG_WARNING(Frontend,
+                            "Refusing automatic AOT bundle {}: {} requires image features {:#x} "
+                            "that this host does not implement",
+                            dir.toStdString(), lib->fileName().toStdString(), unknown);
+                lib->unload();
+                lib->deleteLater();
+                discard_found();
+                return 0;
+            }
+            // GG1 images complete the FM1 handshake only after this one.
+            if (features && (features() & Core::RecompImageFeature::GuardGen1)) {
+                using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
+                auto* guard_gen_v1 =
+                    reinterpret_cast<GuardGenFn>(lib->resolve("recomp_image_guard_gen_v1"));
+                Core::RecompGuardGen::Module gg{};
+                gg.word = guard_gen_v1 ? guard_gen_v1(Core::RecompGuardGen::kHostVersion,
+                                                      &gg.code_lo, &gg.code_end, &gg.base)
+                                       : nullptr;
+                if (gg.word) {
+                    guard_gen_modules.push_back(gg);
+                } else {
+                    abi_ok = false;
+                }
+            }
+            abi_ok = abi_ok && features && (features() & 1u) && fastmem_v1 &&
+                     fastmem_v1(layout.page_bits, layout.stride_log2, layout.pointer_mask,
+                                layout.off_table, layout.off_limit) == 1;
+            // FPX1 folds the FP context fields and the kill-switch bit in.
+            const bool has_fpx =
+                abi_ok && (features() & Core::RecompImageFeature::ExactFpX1) != 0;
+            if (has_fpx) {
+                auto* fpx_v1 = reinterpret_cast<unsigned (*)(u32, u32, u64)>(
+                    lib->resolve("recomp_image_fpx_v1"));
+                const auto fpx_layout = Core::GetRecompFpxLayout();
+                abi_ok = fpx_v1 && fpx_v1(fpx_layout.off_fpcr, fpx_layout.off_fpsr,
+                                          fpx_layout.inhibit_bit) != 0;
+            }
+            if (abi_ok && bundle_fpx >= 0 && bundle_fpx != (has_fpx ? 1 : 0)) {
+                abi_ok = false;
+            }
+            if (abi_ok) {
+                bundle_fpx = has_fpx ? 1 : 0;
+            }
+        }
+        if (!abi_ok) {
+            LOG_WARNING(Frontend,
+                        "Refusing automatic AOT bundle {}: {} provides image ABI {}, not a "
+                        "negotiated ABI {} or {} matching the rest of the bundle",
+                        dir.toStdString(), lib->fileName().toStdString(), abi,
+                        CurrentRecompImageAbi, FastmemRecompImageAbi);
+            lib->unload();
+            lib->deleteLater();
+            discard_found();
+            return 0;
+        }
+        expected_bundle_abi = abi;
+        found.push_back(lib);
+
+        // The module this image was built from is the directory holding it,
+        // walking up past the build output folders cmake created.
+        QDir owner = QFileInfo(lib->fileName()).absoluteDir();
+        while (owner.dirName() == QStringLiteral("Release") ||
+               owner.dirName() == QStringLiteral("Debug") ||
+               owner.dirName() == QStringLiteral("build")) {
+            if (!owner.cdUp()) {
+                break;
+            }
+        }
+        auto* set_base =
+            reinterpret_cast<void (*)(u64)>(lib->resolve("recomp_image_set_base"));
+        auto* run_slice = reinterpret_cast<Core::RecompBlockFn>(
+            lib->resolve("recomp_image_run_slice"));
+        if (abi < 4) {
+            run_slice = nullptr;
+        }
+        auto* get_index = reinterpret_cast<int (*)(u64*, u64*, Core::RecompBlockFn**)>(
+            lib->resolve("recomp_image_index"));
+        if (require_current_abi && (!set_base || !get_index || !run_slice)) {
+            lib->unload();
+            lib->deleteLater();
+            discard_found();
+            return refuse_bundle(QStringLiteral("image lacks current base/index/slice exports: %1")
+                                     .arg(image_path));
+        }
+        records.push_back(
+            RecompImage{owner.dirName().toStdString(), fn, set_base, run_slice, get_index, 0,
+                        guard_v2, abi});
     }
 
     if (found.empty()) {
@@ -6758,43 +7451,69 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, const QString& gam
     }
     loaded_images = std::move(found);
     loaded_records = std::move(records);
-    loaded_map = pending;
 
+    // Kernel module names carry an "nn" prefix that the export directories do
+    // not ("nnrtld" against "rtld"), so try both spellings.
     Core::SetRecompBaseSetter([](size_t index, const char* module, u64 base) {
-        const std::string name = module ? module : "";
-        // Identity (name) first — dense load-order index is not an ABI ordinal.
-        suyu::recomp::ApplyModuleBase(loaded_map, index, name.c_str(), base);
-        RecompImage* record = nullptr;
-        if (const auto* slot = suyu::recomp::SlotByIdentity(loaded_map, name.c_str())) {
-            for (auto& rec : loaded_records) {
-                if (rec.abi == slot->abi) {
-                    rec.base = slot->base;
-                    record = &rec;
-                    break;
+        // Try the name first - it works for rtld - then fall back to load
+        // order. A game's own modules are not named after the files they were
+        // exported from: main is named after the game ("cross2_Release.nss"),
+        // and the others come through as "nnSdk" and "multimedia". Load order
+        // is identical across titles, so position is the dependable key.
+        // Switch load order is rtld, main, subsdk0..subsdk9, sdk. This table had
+        // only four entries {rtld, main, subsdk0, sdk}, which silently mismaps
+        // any title with more than one subsdk: the module at index 3 is subsdk1,
+        // but a 4-entry table hands it the *sdk* image, and every module from
+        // index 4 on gets no image at all.
+        //
+        // a second title loads nine modules. Four were left uncovered and one
+        // was given the wrong image, so most PCs resolved to a neighbouring
+        // module and missed. sdk is still matched by name first (kernel calls it
+        // "nnSdk"), which is what keeps it correct regardless of module count -
+        // it is the only entry whose position depends on how many subsdks a
+        // title happens to have.
+        static const char* kByLoadOrder[] = {
+            "rtld",    "main",    "subsdk0", "subsdk1", "subsdk2", "subsdk3",
+            "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9",
+            "sdk",
+        };
+
+        std::string name = module;
+        auto ci_equal = [](const std::string& a, const std::string& b) {
+            return a.size() == b.size() &&
+                   std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                       return std::tolower(static_cast<unsigned char>(x)) ==
+                              std::tolower(static_cast<unsigned char>(y));
+                   });
+        };
+        auto match = [&](const std::string& candidate) -> RecompImage* {
+            for (auto& record : loaded_records) {
+                // Kernel module names ("nnSdk") and export directory names
+                // ("sdk") differ in case as well as the "nn" prefix already
+                // stripped above - a case-sensitive compare here silently
+                // fails and falls through to guessing by load order instead
+                // of the name actually matching.
+                if (ci_equal(record.name, candidate)) {
+                    return &record;
                 }
             }
+            return nullptr;
+        };
+        RecompImage* record = match(name);
+        if (!record && name.rfind("nn", 0) == 0) {
+            record = match(name.substr(2));
         }
-        if (!record && index < suyu::recomp::kRecompMaxModules && loaded_map.modules[index].abi) {
-            const auto* abi = loaded_map.modules[index].abi;
-            // Only trust the dense index when the slot already matches this name
-            // (or the guest supplied no name).
-            if (!name.empty() && abi->module_name[0] != '\0' &&
-                !suyu::recomp::ModuleNameEqual(abi->module_name, name.c_str()) &&
-                !suyu::recomp::ModuleNameEqual(abi->module_name,
-                                               suyu::recomp::WithoutNnPrefix(name.c_str()))) {
-                abi = nullptr;
-            }
-            if (abi) {
-                for (auto& rec : loaded_records) {
-                    if (rec.abi == abi) {
-                        rec.base = loaded_map.modules[index].base;
-                        record = &rec;
-                        break;
-                    }
-                }
-            }
+        if (!record && index < std::size(kByLoadOrder)) {
+            record = match(kByLoadOrder[index]);
         }
-        if (record && record->base != 0) {
+        if (record && record->set_base) {
+            // Misses in this module are gaps a re-export can close.
+            Core::RecompGaps::NoteImage(base, record->name);
+            if (record->base == base) {
+                return;
+            }
+            record->base = base;
+            record->set_base(base);
             RebuildOwnerTable();
             LOG_INFO(Frontend, "Recompiled image for module '{}' (#{}) based at {:#x}", name,
                      index, base);
@@ -6831,15 +7550,15 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, const QString& gam
         const int n = owner_count;
         if (hint >= 0 && hint < n && owner_entries[hint].base <= pc) {
             const auto& e = owner_entries[hint];
-            if (pc >= e.idx_lo && pc <= e.idx_hi) {
+            if (pc >= e.idx_lo && pc <= e.idx_hi && ((pc - e.idx_lo) & 3) == 0) {
                 // The index covers every 4-byte slot in the module's range and
                 // holds null where no block starts, so a null here means the
                 // same thing the call would have returned.
                 if (auto* block = e.idx[(pc - e.idx_lo) >> 2]) {
-                    return block;
+                    return e.run_slice ? e.run_slice : block;
                 }
             } else if (auto* block = e.lookup(pc)) {
-                return block;
+                return e.run_slice ? e.run_slice : block;
             }
         }
 
@@ -6862,19 +7581,22 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, const QString& gam
             // blocks and silently ran everything on the JIT instead.
             const auto& e = owner_entries[owner_slot];
             Core::RecompBlockFn block = nullptr;
-            if (pc >= e.idx_lo && pc <= e.idx_hi) {
+            if (pc >= e.idx_lo && pc <= e.idx_hi && ((pc - e.idx_lo) & 3) == 0) {
                 block = e.idx[(pc - e.idx_lo) >> 2];
             } else {
                 block = e.lookup(pc);
             }
             if (block) {
                 hint = owner_slot;
-                return block;
+                return e.run_slice ? e.run_slice : block;
             }
             // An owner was found and simply had no block at that offset. That is
             // an ordinary uncovered-code miss and the JIT handles it. Saying "no
             // owning image" here, as this used to, sends you looking for a
             // module-mapping bug when there is none.
+            if (!miss_record_dir.empty()) {
+                RecordMiss(owner->name, pc - owner->base);
+            }
             LOG_DEBUG(Frontend,
                       "recomp dispatch: {} has no block at +{:#x} (pc={:#x}); using JIT",
                       owner->name, pc - owner->base, pc);
@@ -6898,7 +7620,37 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, const QString& gam
         }
         return nullptr;
     };
+    miss_record_dir = qEnvironmentVariable("SUYU_RECOMP_RECORD_MISSES").toStdString();
+    LOG_INFO(Frontend, "recomp miss recording: {}",
+             miss_record_dir.empty() ? std::string{"off"} : miss_record_dir);
     Core::SetRecompLookup(+chained);
+    const bool long_slices = std::all_of(
+        loaded_records.cbegin(), loaded_records.cend(), [](const RecompImage& image) {
+            return image.image_abi >= 4 && image.run_slice != nullptr;
+        });
+    Core::SetRecompLongSlices(long_slices);
+    LOG_INFO(Frontend, "Recompiled module-local slices: {}",
+             long_slices ? "4096 blocks" : "legacy 32-block chains");
+    bool guard_ready = !loaded_records.empty();
+    for (const auto& image : loaded_records) {
+        if (!image.guard_v2 || image.guard_v2(0) != 2) guard_ready = false;
+    }
+    for (const auto& image : loaded_records) {
+        if (image.guard_v2) image.guard_v2(guard_ready ? 2 : 0);
+    }
+    Core::SetRecompCodeGuardReady(guard_ready);
+    LOG_INFO(Frontend, "Recompiled instruction guard-v2: {}",
+             guard_ready ? "ready" : "not negotiated");
+    // Every image was checked against expected_bundle_abi, and ABI 6 ones
+    // passed the fastmem handshake, before being accepted above.
+    Core::SetRecompFastmemReady(expected_bundle_abi == FastmemRecompImageAbi);
+    LOG_INFO(Frontend, "Recompiled image ABI {}; page-table fastmem: {}", expected_bundle_abi,
+             expected_bundle_abi == FastmemRecompImageAbi ? "negotiated" : "not used");
+    // After SetRecompLookup, which forgets any earlier modules. Logs its outcome.
+    Core::SetRecompGuardGenModules(std::move(guard_gen_modules));
+    Core::SetRecompFpxReady(bundle_fpx == 1);
+    LOG_INFO(Frontend, "Recompiled FPX1 native FP: {}",
+             bundle_fpx == 1 ? "negotiated" : "not used");
     LOG_INFO(Frontend, "Loaded {} recompiled module image(s) from {}", loaded_images.size(),
              dir.toStdString());
     return static_cast<int>(loaded_images.size());
@@ -7062,23 +7814,34 @@ void GMainWindow::OnSteamIntegration() {
     SteamIntegration steam(this);
     const bool installed = steam.IsSteamInstalled();
 
-    // Seamless/automated: add suyu itself (icon + overlay-enabled shortcut)
-    // the first time this is opened, so the whole library shows up in Steam
-    // without the user needing to add every game one-by-one. AddGameShortcut
-    // already no-ops if a "suyu" shortcut is already present.
-    bool self_added_this_run = false;
-    if (installed) {
-        self_added_this_run = steam.AddSuyuSelfShortcut();
+    const auto existing_shortcuts = steam.ListShortcuts();
+    const auto self_shortcut = std::find_if(existing_shortcuts.begin(), existing_shortcuts.end(),
+                                            [](const auto& shortcut) {
+                                                return shortcut.app_name == QLatin1String("suyu");
+                                            });
+    const bool self_exists = self_shortcut != existing_shortcuts.end();
+    const bool self_current = self_exists &&
+        QFileInfo(QString(self_shortcut->exe).remove(QLatin1Char('"'))) ==
+            QFileInfo(QCoreApplication::applicationFilePath());
+    bool self_changed_this_run = false;
+    if (installed && !self_current &&
+        QMessageBox::question(
+            this, tr("Steam Integration"),
+            self_exists ? tr("Update your suyu Steam shortcut to this executable?")
+                        : tr("Add suyu to your Steam library? This will create a shortcut "
+                             "with the Steam overlay enabled."),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) ==
+            QMessageBox::Yes) {
+        self_changed_this_run = steam.AddSuyuSelfShortcut();
     }
 
     const auto shortcuts = steam.ListShortcuts();
 
     QString message = installed ? tr("Steam is installed.\n") : tr("Steam is not detected.\n");
-    if (self_added_this_run) {
-        message += tr("suyu itself has been added to your Steam library (overlay enabled) - "
-                       "restart Steam to see it.\n");
+    if (self_changed_this_run) {
+        message += tr("suyu's Steam shortcut was added or updated - restart Steam to see it.\n");
     }
-    message += tr("%1 game shortcut(s) currently managed.\n").arg(shortcuts.size());
+    message += tr("%1 shortcut(s) currently managed.\n").arg(shortcuts.size());
     message += tr("Steam is detected by standard install paths, Steam registry settings, or the STEAM_PATH environment variable.\n");
     message += tr("Artwork is fetched from the Steam Store public search endpoint with no API key required.\n");
     message += tr("Add to Steam will still work without custom artwork if a matched store image cannot be found.");
@@ -7444,11 +8207,11 @@ void GMainWindow::UpdateWindowTitle(std::string_view title_name, std::string_vie
     const auto description = std::string(Common::g_scm_desc);
     const auto build_id = std::string(Common::g_build_id);
 
-    const auto drippu_title = fmt::format("drippu | {}-{}", branch_name, description);
+    const auto suyu_title = fmt::format("suyu | {}-{}", branch_name, description);
     const auto override_title =
         fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
     const auto window_title = !build_fullname.empty() ? build_fullname
-                                                      : (override_title.empty() ? drippu_title : override_title);
+                                                      : (override_title.empty() ? suyu_title : override_title);
 
     if (title_name.empty()) {
         setWindowTitle(QString::fromStdString(window_title));
@@ -7555,6 +8318,85 @@ void GMainWindow::UpdateStatusBar() {
         tas_label->setText(GetTasStateDescription());
     } else {
         tas_label->clear();
+    }
+
+    // Which CPU is actually executing, live. Without this the only evidence is
+    // a coverage file written after the fact, which is no use to someone
+    // watching the game run.
+    {
+        const auto cpu = Core::GetRecompLiveStats();
+
+        // Name the backend outright rather than showing a bare "AOT". The three
+        // export flavours are meant to be compared against each other, and the
+        // label was previously hidden entirely whenever the recompiler was not
+        // the CPU - so a plain Dynarmic run, the baseline half of every
+        // comparison, displayed nothing at all and left "which build is this?"
+        // unanswerable while playing.
+        //
+        // Static execution is named as experimental here, matching the README
+        // and the export dialog: it runs tested paths with no JIT, but it is
+        // not the mode to reach for by default. Hybrid keeps the bare "AOT",
+        // because the fallback counter beside it is what distinguishes it from
+        // a static image, and repeating "+ JIT" in the name says it twice.
+        QString backend_name;
+        if (!cpu.backend_active) {
+            backend_name = tr("DYNARMIC JIT");
+        } else if (cpu.strict_mode || !cpu.jit_available) {
+            backend_name = tr("suyu static AOT (Experimental)");
+        } else {
+            backend_name = tr("AOT");
+        }
+
+        QString text;
+        QString colour;
+        if (!cpu.backend_active) {
+            // Every block is JIT-compiled here, so a fallback counter would only
+            // ever read "all of it". Blue reads as "baseline by choice" rather
+            // than the amber of an AOT image that had to give up ground.
+            text = backend_name;
+            colour = QStringLiteral("color: #3a7bd5; font-weight: bold;");
+        } else if (!cpu.jit_available) {
+            // No dynamic recompiler exists in this build, so there is nothing to
+            // fall back to and nothing to count.
+            text = tr("%1 · NO JIT").arg(backend_name);
+            colour = QStringLiteral("color: #2e9e5b; font-weight: bold;");
+        } else {
+            // A running total alone stops being informative once it is non-zero:
+            // it cannot distinguish "took 900 fallbacks during load and none
+            // since" from "is bleeding into the JIT right now". The per-second
+            // rate is the part worth watching mid-game, so show both, each with
+            // its unit.
+            static u64 prev_transitions = 0;
+            static QElapsedTimer transition_clock;
+            double per_second = 0.0;
+            if (transition_clock.isValid()) {
+                const qint64 ms = transition_clock.restart();
+                if (ms > 0 && cpu.jit_transitions >= prev_transitions) {
+                    per_second = static_cast<double>(cpu.jit_transitions - prev_transitions) *
+                                 1000.0 / static_cast<double>(ms);
+                }
+            } else {
+                transition_clock.start();
+            }
+            prev_transitions = cpu.jit_transitions;
+
+            // Grouped digits: this counter reaches eight figures within
+            // seconds on an image with no coverage, and an unpunctuated
+            // 11196461 is not a number anyone can read at a glance mid-game.
+            // The rate keeps one decimal only while it is small enough for the
+            // fraction to mean anything.
+            const QLocale locale;
+            text = tr("%1 · %2 JIT fallbacks (%3/s)")
+                       .arg(backend_name,
+                            locale.toString(static_cast<qulonglong>(cpu.jit_transitions)),
+                            locale.toString(per_second, 'f', per_second < 100.0 ? 1 : 0));
+            colour = cpu.jit_transitions == 0
+                         ? QStringLiteral("color: #2e9e5b; font-weight: bold;")
+                         : QStringLiteral("color: #c8801a; font-weight: bold;");
+        }
+        cpu_backend_label->setText(text);
+        cpu_backend_label->setStyleSheet(colour);
+        cpu_backend_label->setVisible(true);
     }
 
     auto results = system->GetAndResetPerfStats();
@@ -7826,8 +8668,8 @@ bool GMainWindow::ConfirmClose() {
         UISettings::values.confirm_before_stopping.GetValue() == ConfirmStop::Ask_Based_On_Game) {
         return true;
     }
-    const auto text = tr("Are you sure you want to close drippu?");
-    return question(this, tr("drippu"), text);
+    const auto text = tr("Are you sure you want to close suyu?");
+    return question(this, tr("suyu"), text);
 }
 
 void GMainWindow::closeEvent(QCloseEvent* event) {
@@ -7907,7 +8749,7 @@ bool GMainWindow::ConfirmChangeGame() {
 
     // Use custom question to link controller navigation
     return question(
-        this, tr("drippu"),
+        this, tr("suyu"),
         tr("Are you sure you want to stop the emulation? Any unsaved progress will be lost."),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
 }
@@ -7919,7 +8761,7 @@ bool GMainWindow::ConfirmForceLockedExit() {
     const auto text = tr("The currently running application has requested suyu to not exit.\n\n"
                          "Would you like to bypass this and exit anyway?");
 
-    return question(this, tr("drippu"), text);
+    return question(this, tr("suyu"), text);
 }
 
 void GMainWindow::RequestGameExit() {
@@ -8359,7 +9201,7 @@ void GMainWindow::SetDiscordEnabled([[maybe_unused]] bool state) {
     discord_rpc->Update();
 }
 
-#ifdef __linux__
+#ifdef __unix__
 void GMainWindow::SetGamemodeEnabled(bool state) {
     if (emulation_running) {
         Common::Linux::SetGamemodeState(state);
@@ -8489,10 +9331,8 @@ int main(int argc, char* argv[]) {
     Common::ConfigureNvidiaEnvironmentFlags();
 
     // Init settings params
-    // Keep organization/application names stable for config paths; display as drippu.
-    QCoreApplication::setOrganizationName(QStringLiteral("drippu"));
-    QCoreApplication::setApplicationName(QStringLiteral("drippu"));
-    QApplication::setApplicationDisplayName(QStringLiteral("drippu"));
+    QCoreApplication::setOrganizationName(QStringLiteral("suyu team"));
+    QCoreApplication::setApplicationName(QStringLiteral("suyu"));
 
 #ifdef _WIN32
     QByteArray current_qt_qpa = qgetenv("QT_QPA_PLATFORM");
