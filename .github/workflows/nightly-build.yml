@@ -53,7 +53,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build nasm autoconf glslang-tools \
-            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libboost-dev libboost-regex-dev libboost-filesystem-dev \
+            libboost-context-dev libboost-process-dev \
             libunwind-dev libusb-1.0-0-dev libssl-dev libfuse3-dev zlib1g-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
@@ -97,7 +98,7 @@ jobs:
 
   windows:
     name: Windows x86_64
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -105,10 +106,6 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          vsversion: '2022'
-          toolset: '14.44'
       - name: Install submodules
         shell: pwsh
         run: |
@@ -232,7 +229,7 @@ jobs:
           - platform: linux
             os: ubuntu-24.04
           - platform: windows
-            os: windows-2022
+            os: windows-latest
           - platform: macos
             os: macos-15
     steps:
@@ -254,7 +251,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build nasm autoconf glslang-tools \
-            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libboost-dev libboost-regex-dev libboost-filesystem-dev \
+            libboost-context-dev libboost-process-dev \
             libusb-1.0-0-dev libssl-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
@@ -270,11 +268,6 @@ jobs:
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: matrix.platform == 'windows'
-        with:
-          vsversion: '2022'
-          toolset: '14.44'
       - name: Install dependencies (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -339,8 +332,9 @@ jobs:
               vulkan-headers pkgconf libX11 libXext libXrandr wayland \
               wayland-protocols libdecor mesa-libs evdev-proto glslang ffmpeg boost-all
           run: |
+            # Repair a known-corrupted forwarding header (no machine-specific paths).
             f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-            if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
+            if [ -f "$f" ] && ! grep -q 'boost/variant/variant.hpp' "$f"; then
               printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
             fi
             cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -GNinja
