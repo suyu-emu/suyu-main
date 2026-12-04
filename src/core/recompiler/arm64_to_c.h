@@ -6686,6 +6686,7 @@ int  recomp_load_segments(GuestContext* c, const char* data_dir,
 
 // One cached text per variant: the first caller must not fix the variant for
 // the whole process.
+inline const char* FpxExactC() { return ""; }
 inline int FpxVariant() {
     return g_emit_fpx ? (g_emit_fpx_shadow ? 2 : 1) : 0;
 }
