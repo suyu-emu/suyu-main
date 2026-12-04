@@ -330,7 +330,6 @@ const std::string kTrackSlotPrefix = [] {
 // the sizes back at 0 exactly where they were needed.
 std::mutex g_rela_restore_lock;
 std::vector<std::pair<u64, u64>> g_rela_restore;
-std::atomic<bool> g_rela_restored{false};
 
 bool SampleWindowOpen() {
     if (kSampleAfterSec <= 0.0) {
