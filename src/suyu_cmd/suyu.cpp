@@ -1611,6 +1611,7 @@ int main(int argc, char** argv) {
             g_export_package = true;
         }
     }
+#endif // DISABLED portable-export block
 
     Common::Log::Initialize();
     Common::Log::SetColorConsoleBackendEnabled(true);
