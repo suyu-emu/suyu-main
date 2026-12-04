@@ -1526,6 +1526,7 @@ int main(int argc, char** argv) {
         return -1;
     }
 #endif
+#if 0 // DISABLED: portable_export/user_root/FS declarations missing from this build
         if (portable_export) {
             std::filesystem::create_directories(user_root);
             // SetSuyuPath (path_util.cpp) fails with "is not a directory" if the
