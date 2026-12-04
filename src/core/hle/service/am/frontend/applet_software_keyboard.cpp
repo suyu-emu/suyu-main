@@ -563,7 +563,7 @@ void SoftwareKeyboard::InitializeFrontendNormalKeyboard() {
 void SoftwareKeyboard::InitializeFrontendInlineKeyboard(
     const Core::Frontend::KeyboardInitializeParameters& initialize_parameters) {
     frontend.InitializeKeyboard(
-        true, std::move(initialize_parameters), {},
+        true, initialize_parameters, {},
         [this](SwkbdReplyType reply_type, std::u16string submitted_text, s32 cursor_position) {
             SubmitTextInline(reply_type, submitted_text, cursor_position);
         });
