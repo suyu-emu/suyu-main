@@ -1513,6 +1513,9 @@ int main(int argc, char** argv) {
     // Export package root; populated by the static-export setup path only.
     std::filesystem::path export_user_root;
     std::filesystem::path installed_load;
+    std::filesystem::path installed_nand;
+    bool ignored_package_suyu{};
+    bool ignored_package_nand{};
 
     // ── Portable user data for standalone game exports ──────────────────────
     // An exported game is a self-contained folder the user can move or delete
@@ -1996,7 +1999,9 @@ int main(int argc, char** argv) {
         std::string name;
     };
     static std::vector<RecompModule> s_recomp_modules;
+#ifdef _WIN32
     static bool recomp_guard_ready{};
+#endif
     static std::vector<PendingRecompBinding> s_pending_recomp_bindings;
     static std::size_t s_pending_recomp_count{};
 
