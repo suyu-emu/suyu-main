@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #include <direct.h>
@@ -478,6 +479,8 @@ inline const char* FpxExactH() { return ""; }
 // EmitFPMinMax / EmitFPCompareFlags are the self-contained bit-exact versions
 // from the drippu recompiler. Mul/div use native host FP as a fallback until
 // the full exact-lattice helpers are ported.
+inline std::string EmitFPSqrtTail() { return "while(0){break;}"; }
+
 inline std::string EmitFPAddSubValue(bool dbl, bool subtract, bool exact_only = false) {
     (void)exact_only;
     const std::string op = subtract ? "-=" : "+=";
@@ -4645,7 +4648,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
                                   // SHA-256 and byte size of the page-aligned mapped text image.
                                   // Both are absent for raw inputs, which emit a zero hash/size.
                                   const std::array<u8, 0x20>* text_sha256 = nullptr,
-                                  u64 mapped_text_size = 0) {
+                                  u64 mapped_text_size = 0,
+                                  size_t unit_source_limit = 32u << 20) {
     (void)source_only; // Kept in the public API for compatibility; this function only emits files.
     if (!IsModuleIdentifier(mod)) {
         throw std::invalid_argument(
@@ -5635,7 +5639,7 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
         cov << "  \"module\": \"" << mod << "\",\n";
         cov << "  \"blocks\": " << stats.blocks << ",\n";
         cov << "  \"text_words\": " << stats.instructions << ",\n";
-        cov << "  \"instructions_emitted\": " << stats.emitted << ",\n";
+        cov << "  \"instructions_emitted\": " << stats.visited_instructions << ",\n";
         cov << "  \"instructions_unhandled\": " << stats.known_unhandled_instructions << ",\n";
         cov << "  \"unhandled_fraction\": " << std::fixed << std::setprecision(6)
             << stats.KnownUnhandledFraction() << ",\n";
@@ -5671,8 +5675,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
                      "\"example_pc\": \"0x%llX\", \"group\": \"%s\" }",
                      sig, site.count,
                      stats.known_unhandled_instructions ? double(site.count) / double(stats.known_unhandled_instructions) : 0.0,
-                     site.example_insn, (unsigned long long)site.example_pc,
-                     EncodingGroupName((site.example_insn >> 25) & 0xF));
+                     site.example_instruction, (unsigned long long)site.example_pc,
+                     EncodingGroupName((site.example_instruction >> 25) & 0xF));
             cov << line;
         }
         cov << (first_sig ? "]" : "\n  ]") << ",\n";
