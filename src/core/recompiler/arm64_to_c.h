@@ -477,6 +477,36 @@ inline std::string Xsp(u32 r) {
 // EmitFPMinMax / EmitFPCompareFlags are the self-contained bit-exact versions
 // from the drippu recompiler. Mul/div use native host FP as a fallback until
 // the full exact-lattice helpers are ported.
+inline std::string EmitFPAddSubValue(bool dbl, bool subtract, bool exact_only = false) {
+    (void)exact_only;
+    const std::string op = subtract ? "-=" : "+=";
+    if (dbl) return "{ double _x,_y; memcpy(&_x,&_a,8); memcpy(&_y,&_b,8); _x" + op + "_y; memcpy(&_v,&_x,8); }";
+    return "{ float _x,_y; memcpy(&_x,&_a,4); memcpy(&_y,&_b,4); _x" + op + "_y; memcpy(&_v,&_x,4); }";
+}
+
+inline std::string EmitFPNativeSuffix(bool dbl, const char* op) {
+    (void)dbl; (void)op; return {};
+}
+
+inline std::string EmitFPRSqrtEstimateValue(bool dbl) {
+    if (dbl) return "{ double _x; memcpy(&_x,&_a,8); _x=1.0/sqrt(_x); memcpy(&_v,&_x,8); }";
+    return "{ float _x; memcpy(&_x,&_a,4); _x=1.0f/sqrtf(_x); memcpy(&_v,&_x,4); }";
+}
+
+inline std::string EmitFPRecipEstimateValue(bool dbl) {
+    if (dbl) return "{ double _x; memcpy(&_x,&_a,8); _x=1.0/_x; memcpy(&_v,&_x,8); }";
+    return "{ float _x; memcpy(&_x,&_a,4); _x=1.0f/_x; memcpy(&_v,&_x,4); }";
+}
+
+inline std::string EmitFPCompareMask(bool dbl, const std::string& kind, const std::string& a,
+                                     const std::string& b, const std::string& store) {
+    const bool eq = kind == "eq";
+    const std::string t = dbl ? "uint64_t" : "uint32_t";
+    return "{ " + t + " _a=" + a + ",_b=" + b + ",_v=(" +
+           (eq ? "_a==_b" : "_a>_b") + "?" + (dbl ? "UINT64_MAX" : "UINT32_MAX") + ":0); " +
+           store + " }";
+}
+
 inline std::string EmitFPMinMax(bool dbl, bool minimum, bool numeric,
                                 const std::string& a, const std::string& b,
                                 const std::string& store) {
@@ -4748,6 +4778,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
     // to the few files a human reads.
     const std::string src_dir = out_dir + "/src";
     make_dir(src_dir);
+    const size_t unit_count = (blocks.size() + kBlocksPerUnit - 1) / kBlocksPerUnit;
+    size_t unit_first{};
     std::vector<std::ofstream> units;
     units.reserve(unit_count);
     for (size_t u = 0; u < unit_count; ++u) {
@@ -4987,7 +5019,6 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
         ++unit_blocks;
     }
     finish_unit();
-    const size_t unit_count = seg_hi.size();
 
     // The dispatch table is now just a directory of the per-unit segments
     // emitted above: a few lines per unit instead of two entries per block, so
