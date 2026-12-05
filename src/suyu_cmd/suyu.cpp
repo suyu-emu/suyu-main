@@ -2061,8 +2061,10 @@ int main(int argc, char** argv) {
                 GetProcAddress(h, "recomp_image_text_sha256"));
             auto tsz = reinterpret_cast<Core::RecompTextSizeFn>(
                 GetProcAddress(h, "recomp_image_text_size"));
+            auto gv2 = reinterpret_cast<int (*)(int)>(
+                GetProcAddress(h, "recomp_guard_v2"));
             if (lkp && sbf && bid && tsh && tsz) {
-                s_recomp_modules.push_back({lkp, sbf, bid, tsh, tsz, 0});
+                s_recomp_modules.push_back({lkp, sbf, bid, tsh, tsz, gv2, 0});
                 LOG_INFO(Frontend, "Native recompiled module [{}] loaded from {} — ArmRecomp active",
                          s_recomp_modules.size() - 1, Common::UTF16ToUTF8(dll_name));
             } else {
