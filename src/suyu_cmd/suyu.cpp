@@ -1512,6 +1512,7 @@ int main(int argc, char** argv) {
     try {
     // Export package root; populated by the static-export setup path only.
     std::filesystem::path export_user_root;
+    std::filesystem::path installed_load;
 
     // ── Portable user data for standalone game exports ──────────────────────
     // An exported game is a self-contained folder the user can move or delete
