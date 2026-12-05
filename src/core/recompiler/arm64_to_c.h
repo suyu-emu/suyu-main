@@ -4832,7 +4832,7 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
     constexpr size_t kUnitFlushBytes = 8u << 20;
     std::string rcu;
     rcu.reserve(kUnitFlushBytes + (1u << 20));
-    const auto flush_unit = [&](size_t u, bool force) {
+    [[maybe_unused]] const auto flush_unit = [&](size_t u, bool force) {
         if (rcu.size() >= kUnitFlushBytes || (force && !rcu.empty())) {
             units[u].write(rcu.data(), (std::streamsize)rcu.size());
             if (!units[u]) {
