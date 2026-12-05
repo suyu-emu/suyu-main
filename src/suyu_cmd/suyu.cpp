@@ -1985,6 +1985,7 @@ int main(int argc, char** argv) {
         Core::RecompBuildIdFn build_id{};
         Core::RecompTextHashFn text_sha256{};
         Core::RecompTextSizeFn text_size{};
+        int (*guard_v2)(int){};
         u64 base{};
     };
     struct PendingRecompBinding {
