@@ -964,7 +964,7 @@ static std::filesystem::path RecordedSuyuExecutable(const std::filesystem::path&
 // The installed suyu's NAND: <root>/nand, unless its own settings moved it
 // (Data Storage in qt-config.ini). Keys have no such setting. Like suyu's own
 // reader, any non-empty value counts, whatever its "\default" flag says.
-static std::filesystem::path InstalledDataDirectory(const std::filesystem::path& installed_root,
+[[maybe_unused]] static std::filesystem::path InstalledDataDirectory(const std::filesystem::path& installed_root,
                                                     const std::filesystem::path& config_dir,
                                                     const std::string& setting,
                                                     const char* default_subdir) {
