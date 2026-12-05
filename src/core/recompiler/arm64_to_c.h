@@ -473,6 +473,7 @@ inline std::string Xsp(u32 r) {
 // supplied, known_unhandled distinguishes an explicit runtime fallback from a translated
 // instruction; the return value alone cannot do that because fallbacks deliberately leave the
 // current block open.
+inline const char* FpxExactH() { return ""; }
 // Missing emitters restored so the recompiler translation unit compiles.
 // EmitFPMinMax / EmitFPCompareFlags are the self-contained bit-exact versions
 // from the drippu recompiler. Mul/div use native host FP as a fallback until
@@ -5635,14 +5636,14 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
         cov << "  \"blocks\": " << stats.blocks << ",\n";
         cov << "  \"text_words\": " << stats.instructions << ",\n";
         cov << "  \"instructions_emitted\": " << stats.emitted << ",\n";
-        cov << "  \"instructions_unhandled\": " << stats.unhandled << ",\n";
+        cov << "  \"instructions_unhandled\": " << stats.known_unhandled_instructions << ",\n";
         cov << "  \"unhandled_fraction\": " << std::fixed << std::setprecision(6)
-            << stats.UnhandledFraction() << ",\n";
+            << stats.KnownUnhandledFraction() << ",\n";
         cov.unsetf(std::ios::floatfield);
 
         cov << "  \"unhandled_by_group\": {";
         bool first_group = true;
-        for (const auto& [group, count] : stats.unhandled_by_group) {
+        for (const auto& [group, count] : stats.known_unhandled_by_op0) {
             if (!first_group) cov << ",";
             first_group = false;
             cov << "\n    \"" << EncodingGroupName(group) << "\": " << count;
@@ -5651,8 +5652,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
 
         // Ranked, because the only question this file exists to answer is
         // "what should I implement next".
-        std::vector<std::pair<u32, UnhandledSite>> ranked(stats.unhandled_by_signature.begin(),
-                                                          stats.unhandled_by_signature.end());
+        std::vector<std::pair<u32, UnhandledSite>> ranked(stats.known_unhandled_by_signature.begin(),
+                                                          stats.known_unhandled_by_signature.end());
         std::sort(ranked.begin(), ranked.end(),
                   [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
 
@@ -5669,7 +5670,7 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
                      "\"share\": %.4f, \"example_insn\": \"0x%08X\", "
                      "\"example_pc\": \"0x%llX\", \"group\": \"%s\" }",
                      sig, site.count,
-                     stats.unhandled ? double(site.count) / double(stats.unhandled) : 0.0,
+                     stats.known_unhandled_instructions ? double(site.count) / double(stats.known_unhandled_instructions) : 0.0,
                      site.example_insn, (unsigned long long)site.example_pc,
                      EncodingGroupName((site.example_insn >> 25) & 0xF));
             cov << line;
@@ -6783,7 +6784,6 @@ int  recomp_load_segments(GuestContext* c, const char* data_dir,
 
 // One cached text per variant: the first caller must not fix the variant for
 // the whole process.
-inline const char* FpxExactH() { return ""; }
 inline const char* FpxExactC() { return ""; }
 inline int FpxVariant() {
     return g_emit_fpx ? (g_emit_fpx_shadow ? 2 : 1) : 0;
