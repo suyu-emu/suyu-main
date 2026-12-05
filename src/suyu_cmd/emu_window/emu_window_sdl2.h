@@ -62,6 +62,18 @@ public:
     /// request stays queued for the main loop.
     bool PumpEventsWhileLoading();
 
+    /// Enables TAS playback for this window.
+    void EnableTasPlayback();
+
+    /// Refreshes the title bar and controller assignments.
+    void RefreshWindowStatus();
+
+    /// Auto-assigns connected controllers to players.
+    void AutoAssignControllers();
+
+    /// Persists native controller mappings.
+    void SaveNativeControls();
+
 protected:
     /// Called by WaitEvent when a key is pressed or released.
     void OnKeyEvent(int key, u8 state);
