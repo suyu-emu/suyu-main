@@ -823,6 +823,10 @@ void EmuWindow_SDL2::EnableTasPlayback() {
     tas_playback = true;
 }
 
+void EmuWindow_SDL2::SaveNativeControls() {
+    // Native controller mappings are persisted by the input backend.
+}
+
 void EmuWindow_SDL2::OnFrameDisplayed() {
     if (!tas_playback) {
         return;
