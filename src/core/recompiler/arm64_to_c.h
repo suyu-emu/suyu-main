@@ -6686,6 +6686,70 @@ int  recomp_load_segments(GuestContext* c, const char* data_dir,
 
 // One cached text per variant: the first caller must not fix the variant for
 // the whole process.
+// Missing emitters restored so the recompiler translation unit compiles.
+// EmitFPMinMax / EmitFPCompareFlags are the self-contained bit-exact versions
+// from the drippu recompiler. Mul/div use native host FP as a fallback until
+// the full exact-lattice helpers are ported.
+inline std::string EmitFPMinMax(bool dbl, bool minimum, bool numeric,
+                                const std::string& a, const std::string& b,
+                                const std::string& store) {
+    std::string s = "{ uint64_t _a=" + a + ",_b=" + b + ",_v; const uint64_t _sign=" +
+        (dbl ? std::string("0x8000000000000000ULL") : "0x80000000ULL") +
+        ",_exp=" + (dbl ? "0x7ff0000000000000ULL" : "0x7f800000ULL") +
+        ",_frac=" + (dbl ? "0xfffffffffffffULL" : "0x7fffffULL") +
+        ",_quiet=" + (dbl ? "0x8000000000000ULL" : "0x400000ULL") + ";\n    ";
+    s += "if(c->fpcr & (1ULL<<24)) {"
+         " if(!(_a&_exp)&&(_a&_frac)) { _a&=_sign; c->fpsr|=128; }"
+         " if(!(_b&_exp)&&(_b&_frac)) { _b&=_sign; c->fpsr|=128; } }\n    ";
+    s += "{ int _an=(_a&_exp)==_exp&&(_a&_frac),"
+         " _bn=(_b&_exp)==_exp&&(_b&_frac);"
+         " int _as=_an&&!(_a&_quiet),_bs=_bn&&!(_b&_quiet);"
+         " if(_as||_bs) { c->fpsr|=1; _v=(_as?_a:_b)|_quiet; }\n    ";
+    if (numeric) {
+        s += "else if(_an&&!_bn) _v=_b; else if(_bn&&!_an) _v=_a;\n    ";
+    }
+    s += "else if(_an||_bn) _v=(_an?_a:_b)|_quiet;"
+         " else if(!((_a|_b)&~_sign)) _v=" +
+         std::string(minimum ? "(_a|_b)" : "(_a&_b)") + ";"
+         " else { int _less=((_a^_b)&_sign)?!!(_a&_sign):"
+         " ((_a&_sign)?_a>_b:_a<_b); _v=" +
+         std::string(minimum ? "(_less?_a:_b)" : "(_less?_b:_a)") + "; }\n    ";
+    s += "if((c->fpcr&(1ULL<<25))&&((_v&_exp)==_exp)&&(_v&_frac))"
+         " { _v=_exp|_quiet; } " + store + " } }";
+    return s;
+}
+
+inline std::string EmitFPCompareFlags(bool dbl, bool signal, const std::string& a,
+                                      const std::string& b) {
+    const std::string sz = dbl ? "8" : "4";
+    return "{ uint64_t _a=0,_b=0; memcpy(&_a," + a + "," + sz + ");" +
+        (b.empty() ? std::string() : " memcpy(&_b," + b + "," + sz + ");") +
+        " const uint64_t _sign=" + (dbl ? "0x8000000000000000ULL" : "0x80000000ULL") +
+        ",_exp=" + (dbl ? "0x7ff0000000000000ULL" : "0x7f800000ULL") +
+        ",_frac=" + (dbl ? "0xfffffffffffffULL" : "0x7fffffULL") +
+        ",_quiet=" + (dbl ? "0x8000000000000ULL" : "0x400000ULL") + ";"
+        " if(c->fpcr&(1ULL<<24)) { if(!(_a&_exp)&&(_a&_frac)) { _a&=_sign; c->fpsr|=128; }"
+        " if(!(_b&_exp)&&(_b&_frac)) { _b&=_sign; c->fpsr|=128; } }"
+        " int _an=(_a&_exp)==_exp&&(_a&_frac),_bn=(_b&_exp)==_exp&&(_b&_frac);"
+        " if(_an||_bn) { if(" + (signal ? "1" : "(_an&&!(_a&_quiet))||(_bn&&!(_b&_quiet))") +
+        ") c->fpsr|=1; c->n=0; c->z=0; c->c=1; c->v=1; }"
+        " else { int _eq=_a==_b||!((_a|_b)&~_sign);"
+        " int _lt=!_eq&&(((_a^_b)&_sign)?!!(_a&_sign):((_a&_sign)?_a>_b:_a<_b));"
+        " c->n=(uint8_t)_lt; c->z=(uint8_t)_eq; c->c=(uint8_t)!_lt; c->v=0; } }";
+}
+
+inline std::string EmitFPMulAddValue(bool dbl, bool mul = false, bool exact_only = false) {
+    (void)mul; (void)exact_only;
+    if (dbl) return "{ double _x,_y; memcpy(&_x,&_a,8); memcpy(&_y,&_b,8); _x*=_y; memcpy(&_v,&_x,8); }";
+    return "{ float _x,_y; memcpy(&_x,&_a,4); memcpy(&_y,&_b,4); _x*=_y; memcpy(&_v,&_x,4); }";
+}
+
+inline std::string EmitFPDivideValue(bool dbl, bool exact_only = false) {
+    (void)exact_only;
+    if (dbl) return "{ double _x,_y; memcpy(&_x,&_a,8); memcpy(&_y,&_b,8); _x/=_y; memcpy(&_v,&_x,8); }";
+    return "{ float _x,_y; memcpy(&_x,&_a,4); memcpy(&_y,&_b,4); _x/=_y; memcpy(&_v,&_x,4); }";
+}
+
 inline const char* FpxExactC() { return ""; }
 inline int FpxVariant() {
     return g_emit_fpx ? (g_emit_fpx_shadow ? 2 : 1) : 0;
