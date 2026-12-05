@@ -479,7 +479,22 @@ inline const char* FpxExactH() { return ""; }
 // EmitFPMinMax / EmitFPCompareFlags are the self-contained bit-exact versions
 // from the drippu recompiler. Mul/div use native host FP as a fallback until
 // the full exact-lattice helpers are ported.
-inline std::string EmitFPSqrtTail() { return "while(0){break;}"; }
+inline bool FpxOutline() { return false; }
+inline std::string EmitFPOutlined(bool dbl, const char* op) { (void)dbl; (void)op; return {}; }
+inline std::string EmitFPNativeValue(bool dbl, const char* op) { (void)dbl; (void)op; return {}; }
+inline std::string EmitFPStepValue(bool dbl, bool half, bool exact_only = false) {
+    (void)exact_only;
+    return dbl ? "{ double _x; memcpy(&_x,&_a,8); _x+=_b?" + std::string(half ? "0.5" : "1.0") +
+                 "; memcpy(&_v,&_x,8); }"
+               : "{ float _x; memcpy(&_x,&_a,4); _x+=_b?" + std::string(half ? "0.5f" : "1.0f") +
+                 "; memcpy(&_v,&_x,4); }";
+}
+inline std::string EmitFPSqrtAbdHead(bool dbl, bool sqrt) {
+    (void)sqrt;
+    return std::string(" const unsigned _f=") + (dbl ? "52" : "23") + ";";
+}
+
+inline std::string EmitFPSqrtTail(bool dbl) { (void)dbl; return {}; }
 
 inline std::string EmitFPAddSubValue(bool dbl, bool subtract, bool exact_only = false) {
     (void)exact_only;
