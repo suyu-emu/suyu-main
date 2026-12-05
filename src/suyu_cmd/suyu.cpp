@@ -1995,6 +1995,7 @@ int main(int argc, char** argv) {
         std::string name;
     };
     static std::vector<RecompModule> s_recomp_modules;
+    static bool recomp_guard_ready{};
     static std::vector<PendingRecompBinding> s_pending_recomp_bindings;
     static std::size_t s_pending_recomp_count{};
 
