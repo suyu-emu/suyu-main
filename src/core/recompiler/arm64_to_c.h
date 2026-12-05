@@ -4780,6 +4780,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
     make_dir(src_dir);
     const size_t unit_count = (blocks.size() + kBlocksPerUnit - 1) / kBlocksPerUnit;
     size_t unit_first{};
+    std::string unit_body;
+    size_t unit_blocks = 0;
     std::vector<std::ofstream> units;
     units.reserve(unit_count);
     for (size_t u = 0; u < unit_count; ++u) {
