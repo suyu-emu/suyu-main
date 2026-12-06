@@ -292,7 +292,7 @@ jobs:
             # Use the choco-installed OpenSSL instead of CPM's bundled one,
             # whose Perl-based Configure is broken under the runner's MSYS Perl.
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL-Win64") ;;
+                             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL") ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
