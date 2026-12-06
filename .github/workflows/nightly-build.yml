@@ -288,14 +288,16 @@ jobs:
           MSYS_NO_PATHCONV: '1'
         run: |
           # Windows bundles OpenSSL via CPM. Its Configure needs MSYS Perl
-          # (Unix-style paths), but the bundled MSYS Perl is missing the pure-Perl
-          # Locale::Maketext::Simple module. Copy just that module from
-          # Strawberry into MSYS Perl's site path (mixing whole lib dirs would
-          # break due to a Config.pm version mismatch).
+          # (Unix-style paths), but that Perl is missing many pure-Perl core
+          # modules. Copy Strawberry's pure-Perl lib tree into MSYS site_perl
+          # (which is after core_perl in @INC, so version-sensitive Config.pm
+          # from MSYS still wins; only the missing modules are picked up).
           if [ '${{ matrix.platform }}' = windows ]; then
-            mkdir -p /usr/share/perl5/site_perl/Locale/Maketext
-            cp /c/Strawberry/perl/lib/Locale/Maketext/Simple.pm \
-               /usr/share/perl5/site_perl/Locale/Maketext/Simple.pm 2>/dev/null || true
+            mkdir -p /usr/share/perl5/site_perl
+            cp -r /c/Strawberry/perl/lib/. /usr/share/perl5/site_perl/ 2>/dev/null || true
+            # These are host-specific and must come from the MSYS Perl itself.
+            rm -f /usr/share/perl5/site_perl/Config.pm \
+                  /usr/share/perl5/site_perl/Config_heavy.pl
           fi
           extra=()
           case '${{ matrix.platform }}' in
