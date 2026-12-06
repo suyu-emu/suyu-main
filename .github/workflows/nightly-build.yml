@@ -288,10 +288,14 @@ jobs:
           MSYS_NO_PATHCONV: '1'
         run: |
           # Windows bundles OpenSSL via CPM. Its Configure needs MSYS Perl
-          # (Unix-style paths), but the bundled MSYS Perl lacks some pure-Perl
-          # modules. Strawberry Perl ships them; expose them via PERL5LIB.
+          # (Unix-style paths), but the bundled MSYS Perl is missing the pure-Perl
+          # Locale::Maketext::Simple module. Copy just that module from
+          # Strawberry into MSYS Perl's site path (mixing whole lib dirs would
+          # break due to a Config.pm version mismatch).
           if [ '${{ matrix.platform }}' = windows ]; then
-            export PERL5LIB="/c/Strawberry/perl/vendor/lib:/c/Strawberry/perl/lib${PERL5LIB:+:$PERL5LIB}"
+            mkdir -p /usr/share/perl5/site_perl/Locale/Maketext
+            cp /c/Strawberry/perl/lib/Locale/Maketext/Simple.pm \
+               /usr/share/perl5/site_perl/Locale/Maketext/Simple.pm 2>/dev/null || true
           fi
           extra=()
           case '${{ matrix.platform }}' in
