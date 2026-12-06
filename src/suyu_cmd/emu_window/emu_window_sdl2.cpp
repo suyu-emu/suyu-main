@@ -301,7 +301,6 @@ void DevRefreshDevices(DevPanelState& st) {
         if (name == "Any" || name == "Keyboard/Mouse" || name == "Keyboard Only") {
             continue;
         }
-        const std::string name = device.Get("display", device.Get("class", "Unknown"));
         st.device_list.push_back(device);
         const std::wstring wide(name.begin(), name.end());
         SendMessageW(st.devices, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
@@ -492,6 +491,89 @@ void DevRefreshMods(HWND list) {
     }
 }
 
+void DevRefreshResScale(DevPanelState& st) {
+    const auto current = Settings::values.resolution_setup.GetValue();
+    int index = 0;
+    for (std::size_t i = 0; i < kResScaleEntries.size(); ++i) {
+        if (kResScaleEntries[i].first == current) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    SendMessageW(st.res_scale, CB_SETCURSEL, index, 0);
+}
+
+// Same effect as the Qt frontend's OnResolutionScaleSelected while a game is running: the
+// setting is changed and saved right away. Existing render targets already on the GPU keep
+// their current size (see GMainWindow::RestartForResolutionScale in src/suyu/main.cpp for
+// why - rescaled images refuse in-place reallocation and the pipeline cache does not key on
+// resolution), so - exactly like Qt - the new scale takes full effect the next time this
+// package is started, not on the frame after picking it.
+void DevApplyResScale(DevPanelState& st) {
+    const int index = static_cast<int>(SendMessageW(st.res_scale, CB_GETCURSEL, 0, 0));
+    if (index < 0 || static_cast<std::size_t>(index) >= kResScaleEntries.size()) {
+        return;
+    }
+    const auto setup = kResScaleEntries[index].first;
+    if (Settings::values.resolution_setup.GetValue() == setup) {
+        return;
+    }
+    Settings::values.resolution_setup.SetValue(setup);
+    Settings::UpdateRescalingInfo();
+    if (st.system != nullptr) {
+        st.system->ApplySettings();
+    }
+    SaveNativeControls();
+}
+
+// Combine shows while a pair's halves are on two players, Split while a pair is on one.
+void DevRefreshJoyconButtons(DevPanelState& st) {
+    if (st.input == nullptr) {
+        return;
+    }
+    const auto pads = ControllerPads(st.input->GetInputDevices());
+    auto& players = Settings::values.players.GetValue();
+    ShowWindow(st.combine,
+               SuyuCmd::CombineJoycons(players, pads, SdlConfig::default_buttons, {}) ? SW_SHOW
+                                                                                    : SW_HIDE);
+    ShowWindow(st.split,
+               SuyuCmd::SplitJoycons(players, pads, SdlConfig::default_buttons, {}) ? SW_SHOW
+                                                                                  : SW_HIDE);
+}
+
+void DevJoyconAction(DevPanelState& st, bool combine) {
+    if (st.input == nullptr) {
+        return;
+    }
+    const auto pads = ControllerPads(st.input->GetInputDevices());
+    auto& players = Settings::values.players.GetValue();
+    const auto map_pad = [&st](const Common::ParamPackage& pad, Settings::PlayerInput& player) {
+        MapDefault(*st.input, pad, player);
+    };
+    const auto slot =
+        combine ? SuyuCmd::CombineJoycons(players, pads, SdlConfig::default_buttons, map_pad)
+                : SuyuCmd::SplitJoycons(players, pads, SdlConfig::default_buttons, map_pad);
+    if (!slot) {
+        MessageBoxW(nullptr, L"No Joy-Cons to change right now.", L"Controls",
+                    MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    // The player's own choice from here on: auto-assign leaves the controls alone.
+    if (g_export_package) {
+        SdlConfig::auto_assign_controllers = false;
+    }
+    if (st.system != nullptr) {
+        st.system->HIDCore().ReloadInputDevices();
+    }
+    SaveNativeControls();
+    const std::wstring text =
+        combine ? L"Joy-Cons combined into Player " + std::to_wstring(*slot + 1) + L"."
+                : L"Joy-Cons split: the left one is Player " + std::to_wstring(*slot + 1) +
+                      L", the right one the next player.";
+    MessageBoxW(nullptr, text.c_str(), L"Controls", MB_OK | MB_ICONINFORMATION);
+    DevRefreshJoyconButtons(st);
+}
+
 LRESULT CALLBACK DevPanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* st = reinterpret_cast<DevPanelState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -586,6 +668,7 @@ LRESULT CALLBACK DevPanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void ShowDevMenu(Core::System& system, InputCommon::InputSubsystem* input,
                  const std::function<void()>& save_config) {
+    const auto previous_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     static bool registered = false;
     static const wchar_t* kClass = L"SuyuGameDebugPanel";
     if (!registered) {
