@@ -272,11 +272,10 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          choco install vulkan-sdk strawberryperl -y --no-progress
+          choco install vulkan-sdk openssl -y --no-progress
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-          "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -287,21 +286,13 @@ jobs:
         env:
           MSYS_NO_PATHCONV: '1'
         run: |
-          # Windows bundles OpenSSL via CPM. Its Configure needs MSYS Perl
-          # (Unix-style paths), but that Perl is missing many pure-Perl core
-          # modules. Copy Strawberry's pure-Perl lib tree into MSYS site_perl
-          # (which is after core_perl in @INC, so version-sensitive Config.pm
-          # from MSYS still wins; only the missing modules are picked up).
-          if [ '${{ matrix.platform }}' = windows ]; then
-            mkdir -p /usr/share/perl5/site_perl
-            cp -r /c/Strawberry/perl/lib/. /usr/share/perl5/site_perl/ 2>/dev/null || true
-            # These are host-specific and must come from the MSYS Perl itself.
-            rm -f /usr/share/perl5/site_perl/Config.pm \
-                  /usr/share/perl5/site_perl/Config_heavy.pl
-          fi
           extra=()
           case '${{ matrix.platform }}' in
             linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
+            # Use the choco-installed OpenSSL instead of CPM's bundled one,
+            # whose Perl-based Configure is broken under the runner's MSYS Perl.
+            windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
+                             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL-Win64") ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
