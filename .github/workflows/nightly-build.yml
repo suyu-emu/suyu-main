@@ -286,17 +286,16 @@ jobs:
         shell: bash
         env:
           MSYS_NO_PATHCONV: '1'
-          PERL: 'C:\Strawberry\perl\bin\perl.exe'
         run: |
-          # Windows bundles OpenSSL via CPM; its Perl Configure script must not
-          # pick Git Bash's broken MSYS Perl.
+          # Windows bundles OpenSSL via CPM. Its Configure needs MSYS Perl
+          # (Unix-style paths), but the bundled MSYS Perl lacks some pure-Perl
+          # modules. Strawberry Perl ships them; expose them via PERL5LIB.
           if [ '${{ matrix.platform }}' = windows ]; then
-            export PATH="/c/Strawberry/perl/bin:$PATH"
+            export PERL5LIB="/c/Strawberry/perl/vendor/lib:/c/Strawberry/perl/lib${PERL5LIB:+:$PERL5LIB}"
           fi
           extra=()
           case '${{ matrix.platform }}' in
             linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
-            windows) extra+=(-DPERL_EXECUTABLE=C:/Strawberry/perl/bin/perl.exe) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
