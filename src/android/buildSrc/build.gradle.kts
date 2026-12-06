@@ -5,7 +5,6 @@ plugins {
 }
 
 repositories {
-    maven("https://maven.aliyun.com/repository/central")
     mavenCentral()
 }
 
