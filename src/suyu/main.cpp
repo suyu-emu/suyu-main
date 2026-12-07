@@ -7205,6 +7205,77 @@ void RebuildOwnerTable() {
               [](const OwnerEntry& a, const OwnerEntry& b) { return a.base < b.base; });
     owner_count = n;
 }
+constexpr unsigned CurrentRecompImageAbi = 5;
+// ABI 6 is ABI 5 plus the FM1 page-table fast path; exports produce it unless
+// SUYU_AOT_FASTMEM=0. A bundle is one ABI or the other, never mixed.
+constexpr unsigned FastmemRecompImageAbi = 6;
+
+// Off unless asked for: this sits on the dispatch path, which runs tens of
+// millions of times a second.
+std::string miss_record_dir;
+std::mutex miss_mutex;
+std::map<std::string, std::set<u64>> recorded_misses;
+
+void RecordMiss(const std::string& module, u64 offset) {
+    std::scoped_lock lock{miss_mutex};
+    auto& set = recorded_misses[module];
+    if (set.size() >= 65536 || !set.insert(offset).second) {
+        return;
+    }
+    // Written out as each new address first appears rather than at exit: the
+    // process is stopped with a signal at the end of a benchmark, and an atexit
+    // handler is not guaranteed to see that.
+    QDir().mkpath(QString::fromStdString(miss_record_dir));
+    for (const auto& [name, offsets] : recorded_misses) {
+        std::ofstream out(miss_record_dir + "/" + name + ".roots");
+        for (u64 value : offsets) {
+            out << std::hex << value << "\n";
+        }
+    }
+    LOG_INFO(Frontend, "uncovered entry point {}+{:#x}", module, offset);
+}
+
+// A compact, sorted view of the records above. The dispatcher runs tens of
+// millions of times a second, and a RecompImage is ~56 bytes with a std::string
+// at the front, so walking the records themselves touches a cache line per
+// image. These entries are 24 bytes and contiguous.
+struct OwnerEntry {
+    u64 base;
+    Core::RecompLookupFn lookup;
+    Core::RecompBlockFn run_slice;
+    // A direct view of the image's block index. Hitting it is a bounds check and
+    // one load; missing it falls back to `lookup`, which also covers addresses
+    // outside the indexed range.
+    u64 idx_lo;
+    u64 idx_hi;
+    Core::RecompBlockFn* idx;
+    int record;
+};
+std::array<OwnerEntry, 16> owner_entries{};
+int owner_count = 0;
+
+void RebuildOwnerTable() {
+    int n = 0;
+    for (size_t k = 0; k < loaded_records.size() && n < static_cast<int>(owner_entries.size());
+         ++k) {
+        const auto& r = loaded_records[k];
+        if (r.base == 0 || !r.lookup) {
+            continue;
+        }
+        u64 lo = 0, hi = 0;
+        Core::RecompBlockFn* idx = nullptr;
+        if (!r.get_index || !r.get_index(&lo, &hi, &idx)) {
+            lo = 1;   // An empty range no pc can satisfy.
+            hi = 0;
+            idx = nullptr;
+        }
+        owner_entries[n++] =
+            OwnerEntry{r.base, r.lookup, r.run_slice, lo, hi, idx, static_cast<int>(k)};
+    }
+    std::sort(owner_entries.begin(), owner_entries.begin() + n,
+              [](const OwnerEntry& a, const OwnerEntry& b) { return a.base < b.base; });
+    owner_count = n;
+}
 } // Anonymous namespace
 
 void GMainWindow::UnloadRecompiledImages() {
