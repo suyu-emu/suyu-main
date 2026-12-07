@@ -7831,9 +7831,12 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
                 return e.run_slice ? e.run_slice : block;
             }
         }
-        if (owner) {
-            if (auto* block = owner->lookup(pc)) {
-                return block;
+        // Entries are sorted by base, so the owner is the last one at or below
+        // pc and the scan can stop at the first entry above it.
+        int owner_slot = -1;
+        for (int k = 0; k < n; ++k) {
+            if (owner_entries[k].base > pc) {
+                break;
             }
             owner_slot = k;
         }
