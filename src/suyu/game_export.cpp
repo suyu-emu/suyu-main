@@ -62,6 +62,7 @@
 #endif
 
 #include "common/assert.h"
+#include "frontend_common/content_manager.h"
 #include "common/logging/log.h"
 #include "common/settings.h"
 #ifndef SUYU_NO_JIT
