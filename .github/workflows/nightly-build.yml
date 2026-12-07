@@ -78,16 +78,17 @@ jobs:
           cmake --version
           cmake -B build -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DENABLE_WEB_SERVICE=OFF \
             -DYUZU_TESTS=OFF \
             -DSDL_SHARED=OFF -DSDL_STATIC=ON \
             -Dfmt_FORCE_BUNDLED=ON
       - name: Build
-        run: cmake --build build --target suyu-cmd --parallel 2
+        run: cmake --build build --target suyu suyu-cmd --parallel 2
       - name: Package
         run: |
           mkdir -p _pkg
-          cp build/bin/suyu-cmd _pkg/
+          cp build/bin/suyu build/bin/suyu-cmd _pkg/
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
           tar -czf '${{ matrix.archive }}' -C _pkg .
       - uses: actions/upload-artifact@v4
@@ -113,6 +114,11 @@ jobs:
               -c 'submodule.externals/nxapi.update=none' `
               -c 'submodule.externals/nx-optimizer.update=none' `
               submodule update --init --recursive --depth=1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.3'
+          arch: win64_msvc2022_64
+          modules: qtcharts qtmultimedia
       - name: Install Vulkan SDK (glslangValidator)
         shell: pwsh
         run: |
@@ -125,14 +131,19 @@ jobs:
         env:
           MSYS_NO_PATHCONV: '1'
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF
       - name: Build
-        run: cmake --build build --config Release --target suyu-cmd --parallel 4
+        run: cmake --build build --config Release --target suyu suyu-cmd --parallel 4
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force _pkg | Out-Null
-          Get-ChildItem build -Recurse -File -Filter 'suyu-cmd.exe' | Copy-Item -Destination _pkg\
+          Copy-Item build\bin\suyu.exe, build\bin\suyu-cmd.exe _pkg\
+          Get-ChildItem build\bin -Filter *.dll | Copy-Item -Destination _pkg\
+          if (Test-Path build\bin\plugins) { Copy-Item build\bin\plugins _pkg\ -Recurse }
+          if (Test-Path build\bin\export-build-kit) { Copy-Item build\bin\export-build-kit _pkg\ -Recurse }
+          windeployqt --release --no-translations _pkg\suyu.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
           python tools/package_policy/third_party_notices.py --package-dir _pkg
           Compress-Archive -Path _pkg\* -DestinationPath 'suyu-nightly-windows-x86_64.zip'
       - uses: actions/upload-artifact@v4
@@ -158,24 +169,34 @@ jobs:
               -c submodule."externals/nx-optimizer".update=none \
               submodule update --init --recursive --depth=1
       - name: Install deps
-        run: brew install ninja openssl ffmpeg glslang molten-vk boost
+        run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
       - name: Configure
         run: |
           cmake -B build -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DENABLE_WEB_SERVICE=OFF \
             -DYUZU_TESTS=OFF \
             -Dfmt_FORCE_BUNDLED=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DCMAKE_PREFIX_PATH="$(brew --prefix)"
       - name: Build
-        run: cmake --build build --target suyu-cmd
+        run: cmake --build build --target suyu suyu-cmd
       - name: Package
         run: |
+          APP=build/bin/suyu.app
+          cp build/bin/suyu-cmd "$APP/Contents/MacOS/"
+          "$(brew --prefix qt@6)/bin/macdeployqt" "$APP" \
+            -executable="$APP/Contents/MacOS/suyu-cmd" -always-overwrite
+          for exe in suyu suyu-cmd; do
+            install_name_tool -delete_rpath "$(brew --prefix)/lib" \
+              -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$exe"
+          done
+          codesign --force --deep --sign - "$APP"
           mkdir -p _pkg
-          cp build/bin/suyu-cmd _pkg/
+          ditto "$APP" _pkg/suyu.app
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
-          (cd _pkg && zip -qry ../suyu-nightly-macos-arm64.zip .)
+          (cd _pkg && ditto -c -k --sequesterRsrc . ../suyu-nightly-macos-arm64.zip)
       - uses: actions/upload-artifact@v4
         with:
           name: nightly-macos
