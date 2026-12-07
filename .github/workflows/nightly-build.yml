@@ -75,6 +75,13 @@ jobs:
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
+      - name: Install frozen headers for Qt moc
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          sudo mkdir -p /usr/local/include/frozen
+          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
       - name: Configure
         run: |
           cmake --version
@@ -129,14 +136,23 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Install frozen headers for Qt moc
+        shell: bash
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          WIN_ROOT="$(pwd -W)"
+          echo "INCLUDE=$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
       - name: Configure
         shell: bash
         env:
           MSYS_NO_PATHCONV: '1'
         run: |
+          WIN_ROOT="$(pwd -W)"
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
             -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF \
-            "-DCMAKE_CXX_FLAGS=-I$PWD/.cache/cpm/frozen/61dce5ae18/include"
+            "-DCMAKE_CXX_FLAGS=-I$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include"
       - name: Build
         run: cmake --build build --config Release --target suyu suyu-cmd --parallel 4
       - name: Package
@@ -175,6 +191,13 @@ jobs:
               submodule update --init --recursive --depth=1
       - name: Install deps
         run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
+      - name: Install frozen headers for Qt moc
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          sudo mkdir -p /usr/local/include/frozen
+          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
       - name: Configure
         run: |
           cmake -B build -GNinja \
