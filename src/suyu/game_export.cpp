@@ -3545,6 +3545,9 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
                 "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"
             };
 
+            const FileSys::PatchManager patch_manager{
+                FileSys::GetBaseTitleID(SelectedProgramId()), system_.GetFileSystemController(),
+                system_.GetContentProvider()};
             for (const auto& nso_file : nso_files) {
                 ReportStage(ExportStage::Extract,
                             static_cast<double>(module_results.size()) / nso_files.size(),
