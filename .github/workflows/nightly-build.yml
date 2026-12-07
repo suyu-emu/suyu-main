@@ -75,30 +75,21 @@ jobs:
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
-      - name: Install frozen headers for Qt moc
-        run: |
-          mkdir -p .cache/cpm/frozen/61dce5ae18
-          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
-            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          sudo mkdir -p /usr/local/include/frozen
-          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
       - name: Configure
         run: |
           cmake --version
           cmake -B build -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-            -DENABLE_WEB_SERVICE=OFF \
+            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
             -DYUZU_TESTS=OFF \
             -DSDL_SHARED=OFF -DSDL_STATIC=ON \
-            -Dfmt_FORCE_BUNDLED=ON \
-            -DCMAKE_CXX_FLAGS="-I$PWD/.cache/cpm/frozen/61dce5ae18/include"
+            -Dfmt_FORCE_BUNDLED=ON
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd --parallel 2
+        run: cmake --build build --target suyu-cmd --parallel 2
       - name: Package
         run: |
           mkdir -p _pkg
-          cp build/bin/suyu build/bin/suyu-cmd _pkg/
+          cp -a build/bin/. _pkg/
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
           tar -czf '${{ matrix.archive }}' -C _pkg .
       - uses: actions/upload-artifact@v4
@@ -124,11 +115,6 @@ jobs:
               -c 'submodule.externals/nxapi.update=none' `
               -c 'submodule.externals/nx-optimizer.update=none' `
               submodule update --init --recursive --depth=1
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.9.3'
-          arch: win64_msvc2022_64
-          modules: qtcharts qtmultimedia
       - name: Install Vulkan SDK (glslangValidator)
         shell: pwsh
         run: |
@@ -136,35 +122,19 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: Install frozen headers for Qt moc
-        shell: bash
-        run: |
-          mkdir -p .cache/cpm/frozen/61dce5ae18
-          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
-            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          WIN_ROOT="$(pwd -W)"
-          echo "INCLUDE=$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
       - name: Configure
         shell: bash
         env:
           MSYS_NO_PATHCONV: '1'
         run: |
-          WIN_ROOT="$(pwd -W)"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-            -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF \
-            "-DCMAKE_CXX_FLAGS=-I$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF -DYUZU_TESTS=OFF
       - name: Build
-        run: cmake --build build --config Release --target suyu suyu-cmd --parallel 4
+        run: cmake --build build --config Release --target suyu-cmd --parallel 4
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force _pkg | Out-Null
-          Copy-Item build\bin\suyu.exe, build\bin\suyu-cmd.exe _pkg\
-          Get-ChildItem build\bin -Filter *.dll | Copy-Item -Destination _pkg\
-          if (Test-Path build\bin\plugins) { Copy-Item build\bin\plugins _pkg\ -Recurse }
-          if (Test-Path build\bin\export-build-kit) { Copy-Item build\bin\export-build-kit _pkg\ -Recurse }
-          windeployqt --release --no-translations _pkg\suyu.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
+          Copy-Item build\bin\* _pkg\ -Recurse -Force
           python tools/package_policy/third_party_notices.py --package-dir _pkg
           Compress-Archive -Path _pkg\* -DestinationPath 'suyu-nightly-windows-x86_64.zip'
       - uses: actions/upload-artifact@v4
@@ -190,42 +160,24 @@ jobs:
               -c submodule."externals/nx-optimizer".update=none \
               submodule update --init --recursive --depth=1
       - name: Install deps
-        run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
-      - name: Install frozen headers for Qt moc
-        run: |
-          mkdir -p .cache/cpm/frozen/61dce5ae18
-          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
-            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          sudo mkdir -p /usr/local/include/frozen
-          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
+        run: brew install ninja openssl ffmpeg glslang molten-vk boost
       - name: Configure
         run: |
           cmake -B build -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-            -DENABLE_WEB_SERVICE=OFF \
+            -DENABLE_QT=OFF -DENABLE_WEB_SERVICE=OFF \
             -DYUZU_TESTS=OFF \
             -Dfmt_FORCE_BUNDLED=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
-            -DCMAKE_CXX_FLAGS="-I$PWD/.cache/cpm/frozen/61dce5ae18/include"
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)"
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd
+        run: cmake --build build --target suyu-cmd
       - name: Package
         run: |
-          APP=build/bin/suyu.app
-          cp build/bin/suyu-cmd "$APP/Contents/MacOS/"
-          "$(brew --prefix qt@6)/bin/macdeployqt" "$APP" \
-            -executable="$APP/Contents/MacOS/suyu-cmd" -always-overwrite
-          for exe in suyu suyu-cmd; do
-            install_name_tool -delete_rpath "$(brew --prefix)/lib" \
-              -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$exe"
-          done
-          codesign --force --deep --sign - "$APP"
           mkdir -p _pkg
-          ditto "$APP" _pkg/suyu.app
+          cp -a build/bin/. _pkg/
           python3 tools/package_policy/third_party_notices.py --package-dir _pkg
-          (cd _pkg && ditto -c -k --sequesterRsrc . ../suyu-nightly-macos-arm64.zip)
+          (cd _pkg && zip -qry ../suyu-nightly-macos-arm64.zip .)
       - uses: actions/upload-artifact@v4
         with:
           name: nightly-macos
