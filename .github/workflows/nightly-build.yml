@@ -279,6 +279,21 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Locate OpenSSL libraries (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $root = 'C:\Program Files\OpenSSL'
+          $crypto = Get-ChildItem $root -Recurse -Filter libcrypto.lib -ErrorAction SilentlyContinue | Select-Object -First 1
+          $ssl = Get-ChildItem $root -Recurse -Filter libssl.lib -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($crypto -and $ssl) {
+            "OPENSSL_CRYPTO_LIBRARY=$($crypto.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
+            "OPENSSL_SSL_LIBRARY=$($ssl.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
+            "OPENSSL_INCLUDE_DIR=$($root.Replace('\','/'))/include" >> $env:GITHUB_ENV
+            Write-Host "Found OpenSSL at $root"
+          } else {
+            Write-Host "OpenSSL libraries not found under $root"
+          }
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -295,7 +310,10 @@ jobs:
             # Use the choco-installed OpenSSL instead of CPM's bundled one,
             # whose Perl-based Configure is broken under the runner's MSYS Perl.
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL") ;;
+                             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL" \
+                             -DOPENSSL_INCLUDE_DIR="${OPENSSL_INCLUDE_DIR:-C:/Program Files/OpenSSL/include}" \
+                             -DOPENSSL_CRYPTO_LIBRARY="${OPENSSL_CRYPTO_LIBRARY:-C:/Program Files/OpenSSL/lib/libcrypto.lib}" \
+                             -DOPENSSL_SSL_LIBRARY="${OPENSSL_SSL_LIBRARY:-C:/Program Files/OpenSSL/lib/libssl.lib}") ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
