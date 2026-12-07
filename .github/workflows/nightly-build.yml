@@ -370,7 +370,10 @@ jobs:
 
   publish:
     name: Publish Nightly
-    needs: [linux, windows, macos, android, libretro, freebsd]
+    # Only the consistently-available platforms gate publishing. Optional jobs
+    # (macOS runner cancellations, FreeBSD VM, libretro Windows) may be skipped
+    # without blocking the release; their artifacts are picked up if present.
+    needs: [linux, windows, android]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
