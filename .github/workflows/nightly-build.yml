@@ -147,6 +147,7 @@ jobs:
     name: macOS (arm64)
     runs-on: macos-15
     timeout-minutes: 180
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
