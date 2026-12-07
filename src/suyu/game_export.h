@@ -137,6 +137,12 @@ public:
         MacOS,
     };
 
+    enum class RecompileBackend {
+        SuyuStatic, ///< In-tree AArch64-to-C ahead-of-time recompiler
+        Hybrid,     ///< Static AOT with Dynarmic fallback for uncovered code
+        Dynarmic,   ///< JIT baseline for comparison
+    };
+
 signals:
     void ExportFinished(bool success, const QString& output_path);
 
