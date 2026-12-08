@@ -275,10 +275,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          # CMake requests OpenSSL >=3.0.0 (same major); choco's latest 4.x
-          # is treated as incompatible, so pin a 3.x build.
-          choco install vulkan-sdk -y --no-progress
-          choco install openssl --version=3.5.0 -y --no-progress --allow-downgrade
+          choco install vulkan-sdk openssl -y --no-progress
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
