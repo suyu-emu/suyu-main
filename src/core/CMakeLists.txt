@@ -9,6 +9,29 @@ add_library(core STATIC
     arm/arm_interface.h
     arm/recomp/arm_recomp.cpp
     arm/recomp/arm_recomp.h
+    arm/recomp/arm_recomp32.cpp
+    arm/recomp/arm_recomp32.h
+    arm/recomp/game_settings.cpp
+    arm/recomp/game_settings.h
+    arm/recomp/game_settings_ini.cpp
+    arm/recomp/game_settings_ini.h
+    arm/recomp/host_threads.cpp
+    arm/recomp/host_threads.h
+    arm/recomp/mod_host.cpp
+    arm/recomp/mod_host.h
+    arm/recomp/mod_host_api.h
+    arm/recomp/nvn_census.cpp
+    arm/recomp/nvn_census.h
+    arm/recomp/nvn_rec.cpp
+    arm/recomp/nvn_rec.h
+    arm/recomp/nvn_shadow.cpp
+    arm/recomp/nvn_shadow.h
+    arm/recomp/nvn_trace.cpp
+    arm/recomp/nvn_trace.h
+    arm/recomp/recomp_hooks.cpp
+    arm/recomp/recomp_hooks.h
+    arm/recomp/timing_watch.cpp
+    arm/recomp/timing_watch.h
     arm/recomp/recomp_gap_session.cpp
     arm/recomp/recomp_gap_session.h
     arm/recomp/recomp_gaps.cpp
