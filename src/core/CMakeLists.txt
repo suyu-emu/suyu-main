@@ -64,6 +64,14 @@ add_library(core STATIC
     recompiler/npdm_info.h
     core.cpp
     core.h
+    fs_monitor.cpp
+    fs_monitor.h
+    pipeline_manifest.cpp
+    pipeline_manifest.h
+    internal_network/ldn_census.cpp
+    internal_network/ldn_census.h
+    file_sys/arc_decompress.cpp
+    file_sys/arc_decompress.h
     libretro_wrapper.cpp
     libretro_wrapper.h
     game_settings.cpp
