@@ -7198,7 +7198,14 @@ void RebuildOwnerTable() {
             hi = 0;
             idx = nullptr;
         }
-        owner_entries[n++] =} // Anonymous namespace
+        owner_entries[n++] =
+            OwnerEntry{r.base, r.lookup, r.run_slice, lo, hi, idx, static_cast<int>(k)};
+    }
+    std::sort(owner_entries.begin(), owner_entries.begin() + n,
+              [](const OwnerEntry& a, const OwnerEntry& b) { return a.base < b.base; });
+    owner_count = n;
+}
+} // Anonymous namespace
 
 void GMainWindow::UnloadRecompiledImages() {
     Core::SetRecompLookup(nullptr);
