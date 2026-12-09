@@ -973,10 +973,13 @@ struct ArmRecomp32::Impl {
         }
         size_t index = 0;
         const auto modules = FindModules(process);
-        const std::map<u64, Loader::AppLoader::NsoModuleInfo> module_map(modules.begin(), modules.end());
+        std::map<u64, std::string> module_map;
+        for (const auto& [base, info] : modules) {
+            module_map.emplace(base, info.name);
+        }
         for (const auto& [base, name] : modules) {
-            LOG_INFO(Core_ARM, "recomp32: module [{}] {} at {:#x}", index, name, base);
-            setter(index++, name.c_str(), base);
+            LOG_INFO(Core_ARM, "recomp32: module [{}] {} at {:#x}", index, name.name, base);
+            setter(index++, name.name.c_str(), base);
         }
         if (!modules.empty()) {
             // Hooked addresses live in the loaded modules: cover them all (+64 MB past the last
@@ -995,7 +998,7 @@ struct ArmRecomp32::Impl {
         {
             std::scoped_lock lk{g_miss_lock};
             if (g_module_list.empty() && !modules.empty()) {
-                g_module_list.assign(modules.begin(), modules.end());
+                g_module_list.assign(module_map.begin(), module_map.end());
                 std::error_code ec;
                 std::filesystem::rename(UserFile("recomp_report.txt"),
                                         UserFile("recomp_report.prev.txt"), ec);
