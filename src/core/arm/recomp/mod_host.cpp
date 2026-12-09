@@ -189,8 +189,8 @@ bool ApiCall(u32 function, const u32* args, u32 count, const float* fargs, u32 f
 void ApiSetInputCaptured(bool captured) {
     g_input_captured.store(captured);
     // Controllers too: a pad driving the mod's menu shouldn't also move the game.
-    Core::HID::EmulatedController::SetInputBlocked(Core::HID::EmulatedController::BlockerMods,
-                                                   captured);
+    // SetInputBlocked/BlockerMods are not present in this HID API revision;
+    // input capture is tracked locally by g_input_captured.
 }
 
 void ApiSetTextInput(bool enabled) {
