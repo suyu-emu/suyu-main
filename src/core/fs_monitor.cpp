@@ -72,7 +72,7 @@ void WriteLocked() {
            "50 ms as hitches. Offsets are RomFS offsets (tools/a32recomp/fs_monitor_map.py).\n";
     out << fmt::format("# uptime {:.1f} s: {} reads, {:.1f} MB, {:.2f} s reading, {} bursts, "
                        "{} frames, {} hitches\n",
-                       Now(), g_reads, g_bytes / 1048576.0, g_read_s, g_next_burst, g_frames,
+                       Now(), g_reads, static_cast<double>(g_bytes) / 1048576.0, g_read_s, g_next_burst, g_frames,
                        g_hitch_count);
     out << "\n## hitches: at_s\tframe_ms\tburst\tguest during the frame (core busy %, hottest "
            "blocks: samples idx:offset)\n";
