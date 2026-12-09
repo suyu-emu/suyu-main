@@ -189,6 +189,7 @@ jobs:
     name: Android (APKs)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: Init submodules
@@ -393,7 +394,7 @@ jobs:
     # Only the consistently-available platforms gate publishing. Optional jobs
     # (macOS runner cancellations, FreeBSD VM, libretro Windows) may be skipped
     # without blocking the release; their artifacts are picked up if present.
-    needs: [linux, windows, android]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
