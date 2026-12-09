@@ -88,7 +88,7 @@ std::string Ns(u32 lo, u32 hi) {
     if (ns < 0) {
         return "infinite";
     }
-    return fmt::format("{:.2f} ms", ns / 1e6);
+    return fmt::format("{:.2f} ms", static_cast<double>(ns) / 1e6);
 }
 
 std::string Event(u32 ptr) {
@@ -113,7 +113,7 @@ void WriteLocked() {
             continue;
         }
         out << fmt::format("\n## {} at {}: {} calls, {:.1f}/s\n", w.label, Where(w.addr), w.calls,
-                           up > 0 ? w.calls / up : 0.0);
+                           up > 0 ? static_cast<double>(w.calls) / up : 0.0);
         std::vector<std::pair<u64, u32>> callers;
         for (const auto& [lr, n] : w.callers) {
             callers.emplace_back(n, lr);
@@ -121,7 +121,7 @@ void WriteLocked() {
         std::sort(callers.rbegin(), callers.rend());
         for (size_t i = 0; i < std::min<size_t>(callers.size(), 12); ++i) {
             out << fmt::format("  caller {:>10} {:.1f}/s  {}\n", callers[i].first,
-                               up > 0 ? callers[i].first / up : 0.0, Where(callers[i].second));
+                               up > 0 ? static_cast<double>(callers[i].first) / up : 0.0, Where(callers[i].second));
         }
         std::vector<std::pair<u64, std::string>> args;
         for (const auto& [a, n] : w.args) {
@@ -130,7 +130,7 @@ void WriteLocked() {
         std::sort(args.rbegin(), args.rend());
         for (size_t i = 0; i < std::min<size_t>(args.size(), 16); ++i) {
             out << fmt::format("  args   {:>10} {:.1f}/s  {}\n", args[i].first,
-                               up > 0 ? args[i].first / up : 0.0, args[i].second);
+                               up > 0 ? static_cast<double>(args[i].first) / up : 0.0, args[i].second);
         }
     }
 }
