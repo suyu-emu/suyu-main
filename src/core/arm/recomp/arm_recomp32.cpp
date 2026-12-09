@@ -379,11 +379,11 @@ void WriteReportLocked() {
                        total, ticks);
     for (size_t c = 0; c < kProfileCores; ++c) {
         if (busy[c] != 0) {
-            out << fmt::format(" core{} {:.1f}%", c, ticks ? 100.0 * busy[c] / ticks : 0.0);
+            out << fmt::format(" core{} {:.1f}%", c, ticks ? 100.0 * static_cast<double>(busy[c]) / static_cast<double>(ticks) : 0.0);
         }
     }
     out << "\n";
-    const auto pct = [&](u64 n) { return total ? 100.0 * n / total : 0.0; };
+    const auto pct = [&](u64 n) { return total ? 100.0 * static_cast<double>(n) / static_cast<double>(total) : 0.0; };
     for (const auto& [index, n] : by_module) {
         out << fmt::format("{:6.2f}%  [{}] {}\n", pct(n), index, g_module_list[index].second);
     }
@@ -456,7 +456,7 @@ std::string ProbeSpan(std::chrono::steady_clock::time_point from,
     std::string out;
     for (size_t c = 0; c < kProfileCores; ++c) {
         if (busy[c] != 0) {
-            out += fmt::format("c{} {:.0f}% ", c, 100.0 * busy[c] / ticks);
+            out += fmt::format("c{} {:.0f}% ", c, 100.0 * static_cast<double>(busy[c]) / static_cast<double>(ticks));
         }
     }
     std::vector<std::pair<u64, u32>> top;
@@ -541,7 +541,7 @@ std::string ProbeDetail(double from_ms, double to_ms) {
             cum += top[cover90].first;
         }
         out += fmt::format(" core {}: in guest code {:.0f}% ({} samples), {} distinct blocks, {} blocks cover 90% -> {}\n   top:",
-                           c, 100.0 * busy[c] / ticks, busy[c], top.size(), cover90,
+                           c, 100.0 * static_cast<double>(busy[c]) / static_cast<double>(ticks), busy[c], top.size(), cover90,
                            cover90 <= 12 && busy[c] >= 20 ? "TIGHT LOOP / SPIN-WAIT" : "spread: real work");
         for (size_t i = 0; i < std::min<size_t>(top.size(), 8); ++i) {
             out += fmt::format(" {}x{}", top[i].first, BlockName(top[i].second));
@@ -967,12 +967,13 @@ struct ArmRecomp32::Impl {
         bases_registered = true;
         g_probe_system = &system;
         auto* process = thread->GetOwnerProcess();
-        const auto setter = GetRecompBaseSetter();
+        const auto setter = Core::RecompBaseFn{}; // no A32 base-setter hook in this tree
         if (!process || !setter) {
             return;
         }
         size_t index = 0;
         const auto modules = FindModules(process);
+        const std::map<u64, Loader::AppLoader::NsoModuleInfo> module_map(modules.begin(), modules.end());
         for (const auto& [base, name] : modules) {
             LOG_INFO(Core_ARM, "recomp32: module [{}] {} at {:#x}", index, name, base);
             setter(index++, name.c_str(), base);
@@ -1010,16 +1011,16 @@ struct ArmRecomp32::Impl {
             }
         }
         if (GameSettings::DiagnosticsEnabled()) {
-            NvnTrace::Get().Attach(system, modules);
-            TimingWatch::Attach(system, modules);
+            NvnTrace::Get().Attach(system, module_map);
+            TimingWatch::Attach(system, module_map);
         } else {
             if (GameSettings::NativeNvn() || GameSettings::NvnVulkanMode() != 0) {
-                NvnTrace::Get().Attach(system, modules, true);
+                NvnTrace::Get().Attach(system, module_map, true);
             }
             LOG_INFO(Core_ARM, "recomp32: diagnostics off (game_settings.ini [Debug])");
         }
-        GameSettings::Start(system, modules);
-        ModHost::Start(system, modules, lookup);
+        GameSettings::Start(system, module_map);
+        ModHost::Start(system, module_map, lookup);
         bridge.hook_lo = RecompHooks::Lo();
         bridge.hook_span = RecompHooks::Span();
         bridge.hook_bits = RecompHooks::Bits();
@@ -1041,7 +1042,7 @@ struct ArmRecomp32::Impl {
         fallback->SetTpidrroEl0(ctx.tpidruro);
         HaltReason hr = HaltReason::StepThread;
         for (u32 n = 0; n < kCallJitSteps && hr == HaltReason::StepThread; ++n) {
-            hr = n == 0 ? fallback->StepThread(nullptr) : fallback->StepInstruction();
+            hr = n == 0 ? fallback->StepThread(nullptr) : fallback->StepThread(nullptr);
             fallback->GetContext(tctx);
             if (hr != HaltReason::StepThread) {
                 break;
@@ -1254,7 +1255,7 @@ HaltReason ArmRecomp32::RunFallback(Kernel::KThread* thread, bool step) {
                 break;
             }
             g_fb_steps.fetch_add(1, std::memory_order_relaxed);
-            hr = n == 0 ? impl->fallback->StepThread(thread) : impl->fallback->StepInstruction();
+            hr = n == 0 ? impl->fallback->StepThread(thread) : impl->fallback->StepThread(nullptr);
             impl->fallback->GetContext(tctx);
             const bool thumb = (tctx.pstate & 0x20) != 0;
             if (hr == HaltReason::StepThread && !thumb &&
