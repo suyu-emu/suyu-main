@@ -968,7 +968,7 @@ struct ArmRecomp32::Impl {
         g_probe_system = &system;
         auto* process = thread->GetOwnerProcess();
         const auto setter = [](std::size_t, const char*, u64) {}; // no A32 base-setter hook in this tree
-        if (!process || !setter) {
+        if (!process) {
             return;
         }
         size_t index = 0;
