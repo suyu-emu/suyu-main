@@ -2103,7 +2103,7 @@ bool GMainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPa
         }
         if (auto_recomp_enabled && allow_auto_recomp && title_id != 0 &&
             !RecompiledImagesLoaded()) {
-            const QString recomp_dir = FindRecompiledImageDirFor(filename, title_id);
+            const QString recomp_dir = FindRecompiledImageDirFor(filename, QString::fromStdString(fmt::format("{:016X}", title_id)));
             if (!recomp_dir.isEmpty()) {
                 const QString title_cache = title_cache_for(title_id);
 #ifdef _WIN32
