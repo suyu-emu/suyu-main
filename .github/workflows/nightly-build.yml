@@ -189,7 +189,6 @@ jobs:
     name: Android (APKs)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: Init submodules
@@ -276,27 +275,18 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          choco install vulkan-sdk openssl -y --no-progress
+          choco install vulkan-sdk -y --no-progress
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: Locate OpenSSL libraries (Windows)
+      - name: Install MinGW OpenSSL (Windows)
         if: matrix.platform == 'windows'
-        shell: pwsh
+        shell: bash
         run: |
-          $roots = Get-ChildItem 'C:\Program Files' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*OpenSSL*' }
-          foreach ($root in $roots) {
-            $crypto = Get-ChildItem $root.FullName -Recurse -Filter libcrypto.lib -ErrorAction SilentlyContinue | Select-Object -First 1
-            $ssl = Get-ChildItem $root.FullName -Recurse -Filter libssl.lib -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($crypto -and $ssl) {
-              "OPENSSL_CRYPTO_LIBRARY=$($crypto.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
-              "OPENSSL_SSL_LIBRARY=$($ssl.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
-              "OPENSSL_INCLUDE_DIR=$($root.FullName.Replace('\','/'))/include" >> $env:GITHUB_ENV
-              "OPENSSL_ROOT_DIR=$($root.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
-              Write-Host "Found OpenSSL at $($root.FullName)"
-              break
-            }
-          }
+          # libretro builds use the runner's MinGW GCC (C:/mingw64/bin/cc.exe),
+          # so system OpenSSL must be the MinGW build, not choco's MSVC .lib.
+          pacman -S --noconfirm mingw-w64-x86_64-openssl
+          pacman -Q mingw-w64-x86_64-openssl
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -310,13 +300,10 @@ jobs:
           extra=()
           case '${{ matrix.platform }}' in
             linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
-            # Use the choco-installed OpenSSL instead of CPM's bundled one,
-            # whose Perl-based Configure is broken under the runner's MSYS Perl.
+            # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
+            # is incompatible with the MinGW GCC used by this job).
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR:-C:/Program Files/OpenSSL}" \
-                             -DOPENSSL_INCLUDE_DIR="${OPENSSL_INCLUDE_DIR:-C:/Program Files/OpenSSL/include}" \
-                             -DOPENSSL_CRYPTO_LIBRARY="${OPENSSL_CRYPTO_LIBRARY:-C:/Program Files/OpenSSL/lib/libcrypto.lib}" \
-                             -DOPENSSL_SSL_LIBRARY="${OPENSSL_SSL_LIBRARY:-C:/Program Files/OpenSSL/lib/libssl.lib}") ;;
+                             -DCMAKE_PREFIX_PATH=/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
@@ -345,6 +332,8 @@ jobs:
     timeout-minutes: 180
     continue-on-error: true
     steps:
+      - name: Refresh apt index for VM dependencies
+        run: sudo apt-get update
       - uses: actions/checkout@v4
       - name: Init submodules
         run: |
@@ -394,7 +383,7 @@ jobs:
     # Only the consistently-available platforms gate publishing. Optional jobs
     # (macOS runner cancellations, FreeBSD VM, libretro Windows) may be skipped
     # without blocking the release; their artifacts are picked up if present.
-    needs: [linux, windows]
+    needs: [linux, windows, android]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
