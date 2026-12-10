@@ -285,8 +285,9 @@ jobs:
         run: |
           # libretro builds use the runner's MinGW GCC (C:/mingw64/bin/cc.exe),
           # so system OpenSSL must be the MinGW build, not choco's MSVC .lib.
-          pacman -S --noconfirm mingw-w64-x86_64-openssl
-          pacman -Q mingw-w64-x86_64-openssl
+          # MSYS2 ships on the image but is not added to PATH.
+          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl
+          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
