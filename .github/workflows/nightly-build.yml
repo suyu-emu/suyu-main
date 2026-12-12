@@ -304,7 +304,7 @@ jobs:
             # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
             # is incompatible with the MinGW GCC used by this job).
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DCMAKE_PREFIX_PATH=/c/msys64/mingw64) ;;
+                             -DCMAKE_PREFIX_PATH=C:/msys64/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
