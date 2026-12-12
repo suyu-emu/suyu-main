@@ -304,7 +304,7 @@ jobs:
             # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
             # is incompatible with the MinGW GCC used by this job).
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DCMAKE_PREFIX_PATH=/mingw64) ;;
+                             -DCMAKE_PREFIX_PATH=/c/msys64/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
           esac
@@ -357,8 +357,16 @@ jobs:
             if [ -f "$f" ] && ! grep -q 'boost/variant/variant.hpp' "$f"; then
               printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
             fi
+            # Qt private headers (qpa/qplatformnativeinterface.h) live under a
+            # versioned dir on FreeBSD; expose that dir to the compiler.
+            QT_QPA=$(find /usr/local/include/qt6 -name qplatformnativeinterface.h -print -quit 2>/dev/null || true)
+            QT_PRIVATE=""
+            if [ -n "$QT_QPA" ]; then
+              QT_PRIVATE=$(dirname "$(dirname "$QT_QPA")")
+            fi
             cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja
+              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja \
+              -DCMAKE_CXX_FLAGS="-I$QT_PRIVATE"
             # Qt's moc does not inherit the frozen target's include dir in this
             # VM; expose the CPM-downloaded headers on the default include path.
             for d in .cache/cpm/frozen/*/include .cache/cpm/frozen/include; do
