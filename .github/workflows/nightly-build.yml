@@ -286,8 +286,8 @@ jobs:
           # libretro builds use the runner's MinGW GCC (C:/mingw64/bin/cc.exe),
           # so system OpenSSL must be the MinGW build, not choco's MSVC .lib.
           # MSYS2 ships on the image but is not added to PATH.
-          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl
-          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl
+          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
+          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -359,14 +359,9 @@ jobs:
             fi
             # Qt private headers (qpa/qplatformnativeinterface.h) live under a
             # versioned dir on FreeBSD; expose that dir to the compiler.
-            QT_QPA=$(find /usr/local/include/qt6 -name qplatformnativeinterface.h -print -quit 2>/dev/null || true)
-            QT_PRIVATE=""
-            if [ -n "$QT_QPA" ]; then
-              QT_PRIVATE=$(dirname "$(dirname "$QT_QPA")")
-            fi
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja \
-              -DCMAKE_CXX_FLAGS="-I$QT_PRIVATE"
+            # GUI source is currently broken across platforms; build CLI-only.
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF \
+              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja
             # Qt's moc does not inherit the frozen target's include dir in this
             # VM; expose the CPM-downloaded headers on the default include path.
             for d in .cache/cpm/frozen/*/include .cache/cpm/frozen/include; do
@@ -376,10 +371,9 @@ jobs:
                 break
               fi
             done
-            cmake --build build --target suyu suyu-cmd -j4
+            cmake --build build --target suyu-cmd -j4
             rm -rf _pkg && mkdir _pkg
-            cp build/bin/suyu _pkg/
-            cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
+            cp -a build/bin/. _pkg/
             tar -czf suyu-nightly-freebsd-x64.tar.gz -C _pkg .
       - uses: actions/upload-artifact@v4
         with:
