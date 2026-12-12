@@ -60,8 +60,8 @@ constexpr u32 kRenderDefault = 0xBBCD34;
 constexpr u32 kRenderCreate = 0xBBBDE0;
 constexpr u32 kDockedW = 1920;
 constexpr u32 kDockedH = 1080;
-constexpr u32 kMaxRenderW = 3840; // largest the public resolution patches go
-constexpr u32 kMaxRenderH = 2160;
+[[maybe_unused]] constexpr u32 kMaxRenderW = 3840; // largest the public resolution patches go
+[[maybe_unused]] constexpr u32 kMaxRenderH = 2160;
 
 // ---- Upscaler quality modes (retune here) ------------------------------------------------------------------------------
 // While the Direct renderer runs an upscaler (nvn_fsr) the Quality mode decides the render scale (a Settings::ResolutionSetup
@@ -1207,7 +1207,7 @@ constexpr u32 kPiaPcs[] = {0x1311010, 0x1313EE8, 0x1313F50, 0x13141C0, 0x13141D8
                            0x139E730, 0x139E76C, 0x139E79C, 0x139E7B8, 0x139E7C8, 0x139E7D0, 0x139E7DC, 0x139E7EC,
                            0x139E800, 0x139E814};
 // main offsets of Pia singletons read by the receive path probes
-constexpr u32 kPiaStnMgr = 0x2145A64, kPiaStnMask = 0x2145A34, kPiaProtoList = 0x2145A48, kPiaFlag60 = 0x2145A60,
+[[maybe_unused]] constexpr u32 kPiaStnMgr = 0x2145A64, kPiaStnMask = 0x2145A34, kPiaProtoList = 0x2145A48, kPiaFlag60 = 0x2145A60,
               kPiaLocalAddr = 0x2144224;
 constexpr u32 kPiaGlobal = 0x2144190; // main offset: pointer whose +0x6d byte is the enable flag
 } // namespace
