@@ -7183,7 +7183,7 @@ struct OwnerEntry {
 std::array<OwnerEntry, 16> owner_entries{};
 int owner_count = 0;
 
-void RebuildOwnerTable() {
+[[maybe_unused]] void RebuildOwnerTable() {
     int n = 0;
     for (size_t k = 0; k < loaded_records.size() && n < static_cast<int>(owner_entries.size());
          ++k) {
