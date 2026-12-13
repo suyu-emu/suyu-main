@@ -901,6 +901,22 @@ static std::filesystem::path RecordedGameSource(const std::filesystem::path& use
     return {};
 }
 
+/// The program of the user's game file an export starts, from user/config/game-source.ini.
+/// Absent for the first program, and for a package made before programs could be chosen.
+static s32 RecordedProgramIndex(const std::filesystem::path& user_root) {
+    std::ifstream in(user_root / "config" / "game-source.ini");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.starts_with("program_index=")) {
+            s32 index{};
+            return ParseDecimalInteger(std::string_view{line}.substr(14), index) && index > 0
+                       ? index
+                       : 0;
+        }
+    }
+    return 0;
+}
+
 static std::filesystem::path RecordedSuyuExecutable(const std::filesystem::path& user_root) {
     std::ifstream in(user_root / "config" / "suyu-install.txt");
     std::string line;
@@ -1938,6 +1954,11 @@ int main(int argc, char** argv) {
         }
         filepath = Common::FS::PathToUTF8String(launch);
         LOG_INFO(Frontend, "Export: starting the user's game file {}", filepath);
+        // A command-line --applet-params names its own program; otherwise start the one the
+        // export was made for.
+        if (load_parameters.program_index == 0) {
+            load_parameters.program_index = RecordedProgramIndex(export_user_root);
+        }
     }
 
     // Auto-detect ROM / exefs alongside the executable when no -g flag is given

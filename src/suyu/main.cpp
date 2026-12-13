@@ -6986,6 +6986,23 @@ void GMainWindow::OnLaunchStaticBuild(const QString& executable) {
                         }
                     }
                 }
+                // An export of a later program in a multi-program game file names it here.
+                if (hosted_program_index == 0) {
+                    QFile program_record(build.absolutePath() +
+                                         QStringLiteral("/user/config/game-source.ini"));
+                    if (program_record.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        while (!program_record.atEnd()) {
+                            const QString line = QString::fromUtf8(program_record.readLine()).trimmed();
+                            const QString key = QStringLiteral("program_index=");
+                            bool parsed = false;
+                            const int index = line.startsWith(key) ? line.mid(key.size()).toInt(&parsed) : 0;
+                            if (parsed && index > 0) {
+                                hosted_program_index = index;
+                                break;
+                            }
+                        }
+                    }
+                }
                 LOG_INFO(Frontend, "Launching static library entry through hosted AOT: {}",
                          launch_path.toStdString());
                 auto hosted_params = ApplicationAppletParameters();
