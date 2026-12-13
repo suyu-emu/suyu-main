@@ -259,6 +259,7 @@ private:
     QLineEdit* rom_path_edit{};
     QLineEdit* output_path_edit{};
     QComboBox* platform_combo{};
+    QComboBox* backend_combo{};
     QCheckBox* include_save_data_checkbox{};
     QCheckBox* include_shader_cache_checkbox{};
     QCheckBox* include_custom_config_checkbox{};
