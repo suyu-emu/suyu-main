@@ -328,6 +328,7 @@ private:
     QPushButton* export_coverage_button{};
     QStringList coverage_build_ids;
     QString coverage_build_ids_path;
+    std::size_t coverage_build_ids_program{};
     quint64 rom_program_id{};
     /// ROM path rom_program_id belongs to; a hand-typed different path invalidates it.
     QString rom_program_id_path;

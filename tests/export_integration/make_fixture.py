@@ -169,13 +169,13 @@ def _romfs_hash(parent: int, name: bytes) -> int:
     return h
 
 
-def make_romfs() -> bytes:
+def make_romfs(file_name=ROMFS_FILE_NAME, file_data=ROMFS_FILE_DATA) -> bytes:
     empty = 0xFFFFFFFF
-    name = ROMFS_FILE_NAME.encode()
+    name = file_name.encode()
     dir_hash = struct.pack("<I", 0)  # 1 bucket -> root dir at dir-meta offset 0
     root = struct.pack("<6I", 0, empty, empty, 0, _romfs_hash(0, b""), 0)  # child_file = offset 0
     file_hash = struct.pack("<I", 0)  # 1 bucket -> file at file-meta offset 0
-    fent = struct.pack("<IIQQII", 0, empty, 0, len(ROMFS_FILE_DATA),
+    fent = struct.pack("<IIQQII", 0, empty, 0, len(file_data),
                        _romfs_hash(0, name), len(name))
     fent += name + b"\x00" * (-len(name) % 4)
     off = 0x50
@@ -191,7 +191,7 @@ def make_romfs() -> bytes:
     hdr = struct.pack("<Q8QQ", 0x50, dh_o, len(dir_hash), dm_o, len(root),
                       fh_o, len(file_hash), fm_o, len(fent), data_o)
     body = hdr + dir_hash + root + file_hash + fent
-    body += b"\x00" * (data_o - len(body)) + ROMFS_FILE_DATA
+    body += b"\x00" * (data_o - len(body)) + file_data
     return body
 
 
@@ -364,21 +364,32 @@ COLLECTION_TITLE = 0x0100000000E58000
 
 def write_multi_program_nsp(path) -> dict:
     """An NSP laid out like a game collection: one application, two program NCAs whose title
-    IDs differ in the last digit. Each program prints its own marker."""
+    IDs differ in the last digit, each with its control NCA (the NSP loader expects one).
+    Each program prints its own marker."""
     programs, entries, records = [], [], b""
     for index in range(2):
         title_id = COLLECTION_TITLE + index
         marker = "SUYU_EXPORT_PROGRAM_%02d" % index
         build_id = b"SYNTHETIC-PROGRAM-%d" % index
         exefs = make_pfs0([("main", make_nso(marker, build_id)), ("main.npdm", make_npdm(title_id))])
-        nca = make_nca(title_id, 0, [(1, exefs), (0, make_romfs())])
-        digest = hashlib.sha256(nca).digest()
-        entries.append((digest[:16].hex() + ".nca", nca))
-        # hash, NCA ID, size, record type (1 = Program), ID offset
-        records += digest + digest[:16] + len(nca).to_bytes(6, "little") + bytes([1, index])
+        nacp = bytearray(0x4000)
+        name = b"Synthetic Program %d" % index
+        for language in range(16):
+            nacp[0x300 * language:0x300 * language + len(name)] = name
+        nacp[0x3060:0x3065] = b"1.0.0"
+        # (NCA content type, record type): program = (0, 1), control = (2, 3)
+        for content_type, record_type, sections in (
+                (0, 1, [(1, exefs), (0, make_romfs())]),
+                (2, 3, [(0, make_romfs("control.nacp", bytes(nacp)))])):
+            nca = make_nca(title_id, content_type, sections)
+            digest = hashlib.sha256(nca).digest()
+            entries.append((digest[:16].hex() + ".nca", nca))
+            # hash, NCA ID, size, record type, ID offset
+            records += (digest + digest[:16] + len(nca).to_bytes(6, "little") +
+                        bytes([record_type, index]))
         programs.append({"title_id": title_id, "marker": marker,
                          "build_id": build_id.ljust(0x20, b"\x00").hex()})
-    cnmt = (struct.pack("<QIBBHHHB2sBI4x", COLLECTION_TITLE, 0, 0x80, 0, 0x10, 2, 0, 0,
+    cnmt = (struct.pack("<QIBBHHHB2sBI4x", COLLECTION_TITLE, 0, 0x80, 0, 0x10, 4, 0, 0,
                         b"\x00\x00", 1, 0) +
             struct.pack("<QQ", COLLECTION_TITLE | 0x800, 0) + records)
     meta = make_nca(COLLECTION_TITLE, 1,

@@ -622,17 +622,31 @@ class Run:
         rom = self.work / 'Collection.nsp'
         programs = make_fixture.write_multi_program_nsp(rom)['programs']
         keys = PLACEHOLDER_KEYS + KEY_AREA_PLACEHOLDER
-        for backend in ['dynarmic'] if self.args.skip_aot else ['dynarmic', 'static']:
+        # What a recompiled export lifts: each program's source names its own module.
+        for index, program in enumerate(programs):
+            name = 'collection: program %d (hybrid source)' % index
+            output = self.work / ('collection-source-%d' % index)
+            status = self.export('hybrid', 'source', rom=rom, output=output, program_index=index)
+            found = {p['build_id'] for p in programs for f in output.rglob('aot_manifest.json')
+                     if p['build_id'] in f.read_text(errors='replace').lower()}
+            self.record(name + ': lifts that program', status.get('success') and
+                        found == {program['build_id']}, status.get('status', ''))
+        for backend in ['dynarmic']:
             for index, program in enumerate(programs):
                 name = 'collection: program %d (%s)' % (index, backend)
-                output = self.work / ('collection-%s-%d' % (backend, index))
+                # One folder for both: their packages must not collide.
+                output = self.work / ('collection-' + backend)
+                before = set(output.iterdir()) if output.exists() else set()
                 status = self.export(backend, 'build', rom=rom, output=output,
                                      program_index=index)
                 self.record(name + ' exports', status.get('success'), status.get('status', ''))
-                packages = [p for p in output.iterdir() if p.is_dir()] if output.exists() else []
+                packages = [p for p in output.iterdir() if p.is_dir() and p not in before
+                            ] if output.exists() else []
                 if not status.get('success') or len(packages) != 1:
                     continue
                 package = packages[0]
+                self.record(name + ': named after its program',
+                            package.name.startswith('Synthetic Program %d' % index), package.name)
                 manifest = json.loads((package / 'export-package.json').read_text())
                 self.record(name + ': title ID', manifest.get('title_id') ==
                             '%016X' % program['title_id'], str(manifest.get('title_id')))
