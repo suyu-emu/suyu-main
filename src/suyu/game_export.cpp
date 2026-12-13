@@ -905,7 +905,10 @@ static bool NpdmMatchesTitle(const QString& exefs_dir, u64 program_id, QString* 
 
 // Fingerprint the effective files the recompiler will consume, including the
 // file names. A ROM path or mtime alone does not identify an installed update.
-static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& directory) {
+// With skip_patches, IPS and IPSwitch files that mods layered into vdir are left out: they
+// change modules when those load, not which build of the game this is.
+static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& directory,
+                              bool skip_patches = false) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     constexpr u64 chunk_size = 4ULL * 1024 * 1024;
     const auto add_file_identity = [&hash](const QByteArray& name, u64 size) {
@@ -918,6 +921,11 @@ static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& di
     };
     if (vdir) {
         auto files = vdir->GetFiles();
+        if (skip_patches) {
+            std::erase_if(files, [](const auto& file) {
+                return file->GetExtension() == "ips" || file->GetExtension() == "pchtxt";
+            });
+        }
         std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
             return a->GetName() < b->GetName();
         });
@@ -2863,8 +2871,8 @@ static FileSys::VirtualFile ExtractRomFsFromRom(const std::string& rom_path,
             return nullptr;
         }
         if (resolved_romfs == base_romfs) {
-            const QString base_hash = HashExeFsFiles(base_exefs, {});
-            const QString effective_hash = HashExeFsFiles(effective_exefs, {});
+            const QString base_hash = HashExeFsFiles(base_exefs, {}, true);
+            const QString effective_hash = HashExeFsFiles(effective_exefs, {}, true);
             if (base_hash.isEmpty() || effective_hash.isEmpty() || base_hash != effective_hash) {
                 LOG_ERROR(Frontend,
                           "Effective ExeFS differs from base but RomFS fell back to base; "
