@@ -660,6 +660,7 @@ class Run:
                             other not in log, 'exit=%s' % code)
         if not self.args.skip_aot:
             self.patched_program_scenario(rom, programs[1], keys)
+            self.patched_portable_scenario(rom, programs[0])
 
     def patched_program_scenario(self, rom, program, keys):
         """The second program, recompiled with a mod filed under its own title ID and with its
@@ -693,6 +694,32 @@ class Run:
             self.record(name + ': runs recompiled code', 'covered=true' in log and
                         'falling back to JIT' not in log)
         shutil.rmtree(suyu / 'load' / own)
+
+    def patched_portable_scenario(self, rom, program):
+        """A recompiled portable package with a mod: it has no record of a game file, so the
+        launcher must learn from the seal which title's mods to check."""
+        name = 'collection: patched portable (hybrid)'
+        load = self.work / 'appdata' / 'suyu' / 'load' / ('%016X' % program['title_id'])
+        mod = load / 'Synthetic patch' / 'exefs'
+        mod.mkdir(parents=True)
+        patched = program['marker'].replace('PROGRAM', 'PATCHED')
+        (mod / (program['build_id'].upper() + '.ips')).write_bytes(
+            make_fixture.make_marker_ips(program['marker'], patched))
+        status = self.export('hybrid', 'build', rom=rom, output=self.work / 'portable-patched',
+                             package='portable', program_index=0)
+        self.record(name + ' exports', status.get('success'), status.get('status', ''))
+        if status.get('success'):
+            package = Path(status['output_path'])
+            # A launcher that finds no baked mod to check would not show that the check works.
+            manifest = json.loads((package / 'aot_manifest.json').read_text())
+            self.record(name + ': records its mod', bool(manifest.get('baked_patches')))
+            code, output, log = self.launch(
+                package, package.name + '.exe',
+                keys_text=keys_with_seed(SEED_A) + KEY_AREA_PLACEHOLDER, timeout=120)
+            self.record(name + ': starts with its patch', patched in log, 'exit=%s' % code)
+            self.record(name + ': runs recompiled code', 'covered=true' in log and
+                        'falling back to JIT' not in log)
+        shutil.rmtree(load)
 
     def decrypted_package_scenario(self, package, exe):
         """The layout tools/static_recompiler/package_deconstructed.ps1 writes: a static host
