@@ -2428,6 +2428,12 @@ int main(int argc, char** argv) {
                     title_id = FileSys::GetBaseTitleIDWithProgramIndex(
                         std::stoull(title, nullptr, 16),
                         static_cast<u64>(RecordedProgramIndex(export_user_root)));
+                } else if (portable_seal) {
+                    // A portable package records no game file; its seal names the title, which is
+                    // always the file's first program.
+                    title_id = FileSys::GetBaseTitleID(portable_seal->base.title_id);
+                }
+                if (title_id != 0) {
                     title = fmt::format("{:016X}", title_id);
                 }
                 const auto digest = [](const std::string& bytes) {
