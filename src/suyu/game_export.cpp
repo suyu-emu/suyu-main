@@ -6799,6 +6799,13 @@ void GameExportDialog::OnExport() {
     expect.package_name = export_name.toStdString();
     expect.title_id_hex =
         QStringLiteral("%1").arg(export_program_id, 16, 16, QLatin1Char('0')).toUpper().toStdString();
+    if (SelectedProgramIndex() != 0) {
+        expect.application_id_hex =
+            QStringLiteral("%1")
+                .arg(FileSys::GetBaseTitleID(export_program_id), 16, 16, QLatin1Char('0'))
+                .toUpper()
+                .toStdString();
+    }
     expect.allow_aot_cache =
         uses_aot && (platform != TargetPlatform::Windows || !WantsCompiledOutput());
     for (const char* dll : kExportRuntimeDlls) {

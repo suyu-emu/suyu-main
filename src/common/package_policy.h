@@ -179,6 +179,9 @@ struct LocalExportExpectation {
     Platform platform = Platform::Windows;
     std::string package_name;              ///< launcher is <package_name>.exe on Windows
     std::string title_id_hex;              ///< 16 upper-case hex digits
+    /// The application's ID when title_id_hex is a later program of a multi-program game:
+    /// such a program can save under either one. Empty otherwise.
+    std::string application_id_hex;
     bool allow_aot_cache = false;          ///< Source-format exports keep the C project
     std::vector<std::string> runtime_dlls; ///< names allowed beside the launcher
     /// A portable export (Windows layout only): game/ may hold the sealed game file, sealed
