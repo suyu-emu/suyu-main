@@ -442,6 +442,24 @@ void GameExportDialog::SetupUi() {
     backend_row->addStretch();
     layout->addLayout(backend_row);
 
+    // CPU backend selection (ported from the AArch32 recomp work).
+    {
+        auto* backend_row = new QHBoxLayout();
+        backend_row->addWidget(new QLabel(tr("CPU Backend:"), this));
+        backend_combo = new QComboBox(this);
+#ifndef SUYU_NO_JIT
+        backend_combo->addItem(tr("suyu Dynarmic JIT (Baseline)"),
+                               static_cast<int>(RecompileBackend::Dynarmic));
+        backend_combo->addItem(tr("suyu Hybrid JIT + AOT"),
+                               static_cast<int>(RecompileBackend::Hybrid));
+#endif
+        backend_combo->addItem(tr("suyu static AOT (Experimental)"),
+                               static_cast<int>(RecompileBackend::SuyuStatic));
+        backend_combo->setCurrentIndex(0);
+        backend_row->addWidget(backend_combo);
+        layout->addLayout(backend_row);
+    }
+
     // Package type. The default records the game file and reads it at each launch. Portable
     // copies the game file and its installed update into the package unchanged and seals them
     // to this console's keys; the package then runs only with that console's keys.
@@ -675,8 +693,8 @@ void GameExportDialog::SetupUi() {
         const bool uses_aot = backend != RecompileBackend::Dynarmic;
         const bool is_hybrid = backend == RecompileBackend::Hybrid;
         aot_full_scan_checkbox->setEnabled(false);
-        fallback_to_interpreter_checkbox->setEnabled(is_hybrid);
-        fallback_to_interpreter_checkbox->setChecked(is_hybrid);
+        fallback_to_jit_checkbox->setEnabled(is_hybrid);
+        fallback_to_jit_checkbox->setChecked(is_hybrid);
         // Only the Windows package path currently bundles a runtime executable.
         // Do not offer Build where it would produce source artifacts and then
         // report success as though a standalone program had been made.
