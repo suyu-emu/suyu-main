@@ -298,6 +298,9 @@ jobs:
         env:
           MSYS_NO_PATHCONV: '1'
         run: |
+          if [ '${{ matrix.platform }}' = windows ]; then
+            export PATH="/c/msys64/mingw64/bin:/c/msys64/usr/bin:$PATH"
+          fi
           extra=()
           case '${{ matrix.platform }}' in
             linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
@@ -359,9 +362,14 @@ jobs:
             fi
             # Qt private headers (qpa/qplatformnativeinterface.h) live under a
             # versioned dir on FreeBSD; expose that dir to the compiler.
-            # GUI source is currently broken across platforms; build CLI-only.
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF \
-              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja
+            QT_QPA=$(find /usr/local/include/qt6 -name qplatformnativeinterface.h -print -quit 2>/dev/null || true)
+            QT_PRIVATE=""
+            if [ -n "$QT_QPA" ]; then
+              QT_PRIVATE=$(dirname "$(dirname "$QT_QPA")")
+            fi
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja \
+              -DCMAKE_CXX_FLAGS="-I$QT_PRIVATE"
             # Qt's moc does not inherit the frozen target's include dir in this
             # VM; expose the CPM-downloaded headers on the default include path.
             for d in .cache/cpm/frozen/*/include .cache/cpm/frozen/include; do
@@ -371,9 +379,10 @@ jobs:
                 break
               fi
             done
-            cmake --build build --target suyu-cmd -j4
+            cmake --build build --target suyu suyu-cmd -j4
             rm -rf _pkg && mkdir _pkg
-            cp -a build/bin/. _pkg/
+            cp build/bin/suyu _pkg/
+            cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
             tar -czf suyu-nightly-freebsd-x64.tar.gz -C _pkg .
       - uses: actions/upload-artifact@v4
         with:
