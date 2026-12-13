@@ -12,7 +12,9 @@
 namespace Common::Linux {
 
 void StartGamemode() {
-#ifdef HAVE_GAMEMODE_CLIENT_H
+#ifndef HAVE_GAMEMODE_CLIENT_H
+    // No gamemode client available on this platform; no-op.
+#else
     if (Settings::values.enable_gamemode) {
         if (gamemode_request_start() < 0) {
             LOG_WARNING(Frontend, "Failed to start gamemode: {}", gamemode_error_string());
@@ -24,7 +26,9 @@ void StartGamemode() {
 }
 
 void StopGamemode() {
-#ifdef HAVE_GAMEMODE_CLIENT_H
+#ifndef HAVE_GAMEMODE_CLIENT_H
+    // No gamemode client available on this platform; no-op.
+#else
     if (Settings::values.enable_gamemode) {
         if (gamemode_request_end() < 0) {
             LOG_WARNING(Frontend, "Failed to stop gamemode: {}", gamemode_error_string());
