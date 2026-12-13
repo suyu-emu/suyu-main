@@ -190,7 +190,7 @@ class Run:
 
     # ---- launcher ----
 
-    def launch(self, package, exe_name, keys=True, timeout=90, keys_text=None, env=None):
+    def launch(self, package, exe_name, keys=True, timeout=90, keys_text=None, env=None, args=()):
         keys_dir = self.work / 'appdata' / 'suyu' / 'keys'
         keys_file = keys_dir / 'prod.keys'
         if keys:
@@ -201,7 +201,7 @@ class Run:
         log_dir = package / 'user' / 'log'
         shutil.rmtree(log_dir, ignore_errors=True)
         try:
-            result = subprocess.run([str(package / exe_name)], env=dict(self.env, **(env or {})),
+            result = subprocess.run([str(package / exe_name), *args], env=dict(self.env, **(env or {})),
                                     cwd=str(package),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     timeout=timeout, text=True, errors='replace')
@@ -658,6 +658,63 @@ class Run:
                 other = programs[1 - index]['marker']
                 self.record(name + ': starts that program', program['marker'] in log and
                             other not in log, 'exit=%s' % code)
+        if not self.args.skip_aot:
+            self.patched_program_scenario(rom, programs[1], keys)
+
+    def patched_program_scenario(self, rom, program, keys):
+        """The second program, recompiled with a mod filed under its own title ID and with its
+        saves: the package must accept that mod at start, and hold both IDs' saves."""
+        name = 'collection: patched program 1 (hybrid)'
+        suyu = self.work / 'appdata' / 'suyu'
+        own = '%016X' % program['title_id']
+        application = '%016X' % (program['title_id'] - 1)
+        mod = suyu / 'load' / own / 'Synthetic patch' / 'exefs'
+        mod.mkdir(parents=True)
+        patched = program['marker'].replace('PROGRAM', 'PATCHED')
+        (mod / (program['build_id'].rstrip('0').upper() + '.ips')).write_bytes(
+            make_fixture.make_marker_ips(program['marker'], patched))
+        user = suyu / 'nand' / 'user' / 'save' / ('0' * 16) / ('1'.zfill(32))
+        for title in (own, application):
+            (user / title).mkdir(parents=True)
+            (user / title / 'save.bin').write_text(title)
+        output = self.work / 'collection-patched'
+        status = self.export('hybrid', 'build', rom=rom, output=output, program_index=1,
+                             include_save=True)
+        self.record(name + ' exports', status.get('success'), status.get('status', ''))
+        packages = [p for p in output.iterdir() if p.is_dir()] if output.exists() else []
+        if status.get('success') and len(packages) == 1:
+            package = packages[0]
+            saves = {p.parent.name for p in (package / 'user' / 'nand').rglob('save.bin')}
+            self.record(name + ": holds the program's and the application's saves",
+                        saves == {own, application}, ', '.join(sorted(saves)))
+            exe = next(p.name for p in package.glob('*.exe'))
+            code, output_text, log = self.launch(package, exe, keys_text=keys, timeout=120)
+            self.record(name + ': starts with its patch', patched in log, 'exit=%s' % code)
+            self.record(name + ': runs recompiled code', 'covered=true' in log and
+                        'falling back to JIT' not in log)
+        shutil.rmtree(suyu / 'load' / own)
+
+    def decrypted_package_scenario(self, package, exe):
+        """The layout tools/static_recompiler/package_deconstructed.ps1 writes: a static host
+        beside decrypted files, with no exporter metadata, started with no keys installed."""
+        target = self.work / 'decrypted-package'
+        target.mkdir()
+        for item in package.iterdir():
+            if item.suffix.lower() in ('.exe', '.dll'):
+                shutil.copy2(item, target)
+        shutil.copytree(self.fixture, target / 'exefs')
+        (target / 'recomp_package.json').write_text('{}')
+        code, output, log = self.launch(target, exe, keys=False, timeout=120,
+                                        args=['--game', str(target / 'exefs' / 'main')])
+        self.record('decrypted package: starts without keys or exporter metadata',
+                    self.fixture_info['marker'] in log, 'exit=%s' % code)
+        self.record('decrypted package: runs recompiled code', 'covered=true' in log)
+        # An exporter package must not pass as one.
+        (target / 'export-package.json').write_text('{}')
+        code, output, log = self.launch(target, exe, keys=False, timeout=120,
+                                        args=['--game', str(target / 'exefs' / 'main')])
+        self.record('decrypted package: exporter packages keep their checks', code == 2,
+                    'exit=%s' % code)
 
     def scenarios(self):
         a = self.args
@@ -808,6 +865,8 @@ class Run:
             # A run that only reached the JIT fallback would not show that the image works.
             self.record('launcher: recompiled code runs (%s)' % backend,
                         'covered=true' in log and 'falling back to JIT' not in log)
+            if backend == 'static':
+                self.decrypted_package_scenario(package, name + '.exe')
             moved = self.work / 'moved' / ('Relocated ' + backend)
             shutil.move(str(package), str(moved))
             code, output, log = self.launch(moved, name + '.exe', keys=True, timeout=120)

@@ -101,6 +101,15 @@ def make_nso(marker=MARKER, build_id=b"SYNTHETIC-FIXTURE") -> bytes:
     return bytes(hdr) + bytes(text) + bytes(rodata) + bytes(data)
 
 
+def make_marker_ips(old: str, new: str) -> bytes:
+    """An IPS patch for make_nso's main that changes the marker it prints."""
+    assert len(old) == len(new)
+    data = new.encode()
+    # IPS offsets count from the start of the decompressed NSO file, header included.
+    return (b"PATCH" + (0x100 + RODATA_LOC + MSG_OFF).to_bytes(3, "big") +
+            len(data).to_bytes(2, "big") + data + b"EOF")
+
+
 def _svc_mask_cap(svcs) -> list:
     """SyscallMask caps: id bits[0:5]=0b01111, mask bits[5:29], index bits[29:32] (24 SVCs each)."""
     groups = {}
