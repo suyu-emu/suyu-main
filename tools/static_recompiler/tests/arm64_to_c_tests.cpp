@@ -147,7 +147,7 @@ int main() {
     CheckUnhandled(0xB8ED699F, "register-offset unallocated load remains a fallback");
     CheckUnhandled(0xF8C01120, "unallocated PRFUM opc remains a fallback");
     CheckUnhandled(0xF8801520, "unallocated PRFUM writeback remains a fallback");
-    CheckUnhandled(0x88DFFD9F, "LDAR WZR retains acquire semantics through fallback");
+    CheckDiscardedLoad(0x88DFFD9F, "(void)recomp_load32", "LDAR WZR keeps its access");
     CheckCoverageReport();
 
     if (failures != 0) {

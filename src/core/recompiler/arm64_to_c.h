@@ -1745,8 +1745,8 @@ inline bool Translate(u32 i, u64 pc, std::string& out, bool* unhandled = nullptr
                     put("c->x[" + std::to_string(rt) + "] = recomp_load" +
                         std::to_string(bits) + "(c," + addr + ");");
                 } else {
-                    // The value is discarded, but the access and its ordering are not.
-                    put_unhandled();
+                    // The value is discarded, but the access is not.
+                    put("(void)recomp_load" + std::to_string(bits) + "(c," + addr + ");");
                 }
             } else {
                 // STLR - no status register.
