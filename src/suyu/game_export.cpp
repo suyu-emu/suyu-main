@@ -6799,10 +6799,13 @@ void GameExportDialog::OnExport() {
     expect.package_name = export_name.toStdString();
     expect.title_id_hex =
         QStringLiteral("%1").arg(export_program_id, 16, 16, QLatin1Char('0')).toUpper().toStdString();
-    if (SelectedProgramIndex() != 0) {
+    // The same test CopyPortableSupportData makes: a later program exported from its own NCA
+    // has index 0.
+    if (const u64 application_id = FileSys::GetBaseTitleID(export_program_id);
+        application_id != export_program_id) {
         expect.application_id_hex =
             QStringLiteral("%1")
-                .arg(FileSys::GetBaseTitleID(export_program_id), 16, 16, QLatin1Char('0'))
+                .arg(application_id, 16, 16, QLatin1Char('0'))
                 .toUpper()
                 .toStdString();
     }
