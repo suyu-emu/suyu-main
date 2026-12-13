@@ -6176,6 +6176,8 @@ void GMainWindow::ApplyAppMode(AppMode mode) {
                         options.package = package == QStringLiteral("portable")    ? 1
                                           : package == QStringLiteral("reference") ? 0
                                                                                    : -1;
+                        options.program_index =
+                            params[QStringLiteral("program_index")].toInt(-1);
                         dialog->SetTestExportOptions(options);
                         QTimer::singleShot(0, dialog, [dialog, rom_path, output_dir, format_index,
                                                        backend_index, full_scan, app_version,

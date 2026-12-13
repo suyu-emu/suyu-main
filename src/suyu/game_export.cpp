@@ -1197,6 +1197,11 @@ void GameExportDialog::TriggerExportForTesting(const QString& rom_path, const QS
         }
     }
     SetRomPath(rom_path);
+    if (test_options_.program_index >= 0) {
+        RefreshProgramList();
+        program_combo->setCurrentIndex(program_combo->findData(
+            QVariant::fromValue<qulonglong>(test_options_.program_index)));
+    }
     test_app_version = app_version;
     test_display_version = display_version;
     if (full_scan >= 0 && aot_full_scan_checkbox) {

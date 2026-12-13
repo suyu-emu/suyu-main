@@ -90,6 +90,8 @@ public:
         QString fail_at;
         /// Package type: -1 leaves the dialog's choice, 0 = uses the game file, 1 = portable.
         int package = -1;
+        /// Program of a multi-program file, by index: -1 leaves the dialog's choice.
+        int program_index = -1;
     };
     void SetTestExportOptions(const TestExportOptions& options);
     /// True when the last test export stopped because its destination already existed.

@@ -617,12 +617,43 @@ class Run:
                     loaded[0] if loaded else 'exit=%s' % code)
         shutil.rmtree(package / 'user' / 'nand' / 'system')
 
+    def collection_scenarios(self):
+        """A file with two programs: each can be exported, and the package starts its own."""
+        rom = self.work / 'Collection.nsp'
+        programs = make_fixture.write_multi_program_nsp(rom)['programs']
+        keys = PLACEHOLDER_KEYS + KEY_AREA_PLACEHOLDER
+        for backend in ['dynarmic'] if self.args.skip_aot else ['dynarmic', 'static']:
+            for index, program in enumerate(programs):
+                name = 'collection: program %d (%s)' % (index, backend)
+                output = self.work / ('collection-%s-%d' % (backend, index))
+                status = self.export(backend, 'build', rom=rom, output=output,
+                                     program_index=index)
+                self.record(name + ' exports', status.get('success'), status.get('status', ''))
+                packages = [p for p in output.iterdir() if p.is_dir()] if output.exists() else []
+                if not status.get('success') or len(packages) != 1:
+                    continue
+                package = packages[0]
+                manifest = json.loads((package / 'export-package.json').read_text())
+                self.record(name + ': title ID', manifest.get('title_id') ==
+                            '%016X' % program['title_id'], str(manifest.get('title_id')))
+                record = (package / 'user/config/game-source.ini').read_text()
+                self.record(name + ': records its program', ('program_index=1' in record) ==
+                            (index == 1) and 'title_id=%016X' % program['title_id'] in record)
+                exe = next(p.name for p in package.glob('*.exe'))
+                code, output_text, log = self.launch(package, exe, keys_text=keys)
+                other = programs[1 - index]['marker']
+                self.record(name + ': starts that program', program['marker'] in log and
+                            other not in log, 'exit=%s' % code)
+
     def scenarios(self):
         a = self.args
         jit_name = 'SynthFixture - Dynarmic JIT'
         jit = self.out / jit_name
 
         self.ticket_scenarios()
+        self.collection_scenarios()
+        if a.only_collection:
+            return
 
         # JIT baseline package.
         status = self.export('dynarmic', 'build')
@@ -776,6 +807,8 @@ def main():
     parser.add_argument('--work', required=True, help='new, short work folder')
     parser.add_argument('--port', type=int, default=9761)
     parser.add_argument('--skip-aot', action='store_true', help='JIT and policy scenarios only')
+    parser.add_argument('--only-collection', action='store_true',
+                        help='stop after the ticket and multi-program scenarios')
     if os.name != 'nt':
         print('SKIP: the exporter integration test drives a Windows build')
         return 0
