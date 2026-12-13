@@ -270,8 +270,13 @@ static bool CopyPortableSupportData(quint64 program_id, const QString& package_r
         const QString nand_save_root =
             FromFsPath(Common::FS::GetSuyuPath(Common::FS::SuyuPath::NANDDir)) +
             QStringLiteral("/user/save");
-        if (!CopyTitleSaveData(nand_save_root, output_user_root + QStringLiteral("/nand/user/save"),
-                               FileSys::GetBaseTitleID(program_id), error)) {
+        const QString package_save_root = output_user_root + QStringLiteral("/nand/user/save");
+        // A later program of a multi-program game can save under its own ID as well as the
+        // application's.
+        const quint64 base_id = FileSys::GetBaseTitleID(program_id);
+        if (!CopyTitleSaveData(nand_save_root, package_save_root, base_id, error) ||
+            (program_id != base_id &&
+             !CopyTitleSaveData(nand_save_root, package_save_root, program_id, error))) {
             return false;
         }
     }

@@ -2424,7 +2424,10 @@ int main(int argc, char** argv) {
                 }
                 u64 title_id = 0;
                 if (title.size() == 16 && title.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
-                    title_id = FileSys::GetBaseTitleID(std::stoull(title, nullptr, 16));
+                    // The exported program's own ID: its mods are filed under that one.
+                    title_id = FileSys::GetBaseTitleIDWithProgramIndex(
+                        std::stoull(title, nullptr, 16),
+                        static_cast<u64>(RecordedProgramIndex(export_user_root)));
                     title = fmt::format("{:016X}", title_id);
                 }
                 const auto digest = [](const std::string& bytes) {
