@@ -61,13 +61,13 @@ execute_process(
 if(NOT dynamic_emit_result EQUAL 0 OR
    NOT dynamic_emit_stdout MATCHES "Entry: 0x1010" OR
    NOT dynamic_emit_stdout MATCHES "Dynamic export roots: 1" OR
-   NOT dynamic_emit_stdout MATCHES "Generated 4 blocks from 8 AArch64 instructions")
+   NOT dynamic_emit_stdout MATCHES "Generated 5 blocks from 8 AArch64 instructions")
     message(FATAL_ERROR
         "Reserved-zero/dynamic-root NSO emission failed:\n${dynamic_emit_stdout}${dynamic_emit_stderr}")
 endif()
 file(READ "${dynamic_generated_dir}/src/recompiled_main_0.c" dynamic_generated_code)
 string(FIND "${dynamic_generated_code}"
-       "{0x1014ULL, blk_main_0000000000001014}" dynamic_export_root_position)
+       "{0x1014ULL, 0x1014ULL, blk_main_0000000000001014}" dynamic_export_root_position)
 if(dynamic_export_root_position EQUAL -1)
     message(FATAL_ERROR "Exported dynamic function was not emitted as an independent block root")
 endif()
@@ -200,7 +200,7 @@ if(NOT emit_result EQUAL 0)
     message(FATAL_ERROR "NSO emitter failed (${emit_result})\n${emit_stdout}\n${emit_stderr}")
 endif()
 string(FIND "${emit_stdout}"
-    "Generated 3 blocks from 26 AArch64 instructions (2 translated terminators)."
+    "Generated 4 blocks from 26 AArch64 instructions (2 translated terminators)."
     statistics_position)
 if(statistics_position EQUAL -1)
     message(FATAL_ERROR "Unexpected NSO emitter statistics:\n${emit_stdout}")

@@ -3969,13 +3969,13 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
             // actually understood. A high unhandled fraction means the AOT image
             // is mostly a shim that bounces straight back into the JIT - and a
             // fraction near 100% means the input was not the ISA we think it is.
-            const double unhandled_pct = stats.KnownUnhandledFraction() * 100.0;
+            const double unhandled_pct = stats.UnhandledFraction() * 100.0;
             LOG_INFO(Frontend,
                      "AOT coverage [{}]: {} blocks, {} instructions emitted, {} unhandled "
                      "({:.2f}%), {} distinct opcode signatures",
-                     mod.name.toStdString(), stats.blocks, stats.visited_instructions, stats.known_unhandled_instructions,
-                     unhandled_pct, stats.known_unhandled_by_signature.size());
-            for (const auto& [group, count] : stats.known_unhandled_by_op0) {
+                     mod.name.toStdString(), stats.blocks, stats.emitted, stats.unhandled,
+                     unhandled_pct, stats.unhandled_by_signature.size());
+            for (const auto& [group, count] : stats.unhandled_by_group) {
                 LOG_INFO(Frontend, "AOT coverage [{}]:   unhandled {}: {}",
                          mod.name.toStdString(), suyu::recomp::EncodingGroupName(group), count);
             }

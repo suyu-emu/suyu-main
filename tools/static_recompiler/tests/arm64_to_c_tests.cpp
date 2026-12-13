@@ -33,7 +33,7 @@ void CheckNoShiftBy64(std::uint32_t instruction, std::string_view description) {
 void CheckPrefetchNoop(std::uint32_t instruction, std::string_view description) {
     std::string output;
     Check(suyu::recomp::Translate(instruction, 0x1000, output), description);
-    Check(output == "    /* prfum */\n",
+    Check(output == "    /* prfm: hint, no effect */\n",
           "PRFUM emits a no-op without unused address temporaries");
 }
 
@@ -56,9 +56,9 @@ void CheckUnhandled(std::uint32_t instruction, std::string_view description) {
 
 void CheckCoverageReport() {
     const suyu::recomp::RecompileStats empty_stats{};
-    Check(empty_stats.KnownTranslatedInstructions() == 0 &&
-              empty_stats.KnownTranslatedFraction() == 0.0 &&
-              empty_stats.KnownUnhandledFraction() == 0.0,
+    Check(empty_stats.TranslatedInstructions() == 0 &&
+              empty_stats.TranslatedFraction() == 0.0 &&
+              empty_stats.UnhandledFraction() == 0.0,
           "empty coverage has no fabricated percentage");
 
     bool known_unhandled = true;
@@ -83,15 +83,15 @@ void CheckCoverageReport() {
         const auto stats = suyu::recomp::EmitProject(
             "coverage", reinterpret_cast<const std::uint8_t*>(text.data()), sizeof(text), 0x1000,
             output_dir.string(), true, nullptr, 0, nullptr, 0, 0x1000);
-        Check(stats.visited_instructions == 3, "coverage counts every visited instruction");
-        Check(stats.known_unhandled_instructions == 2,
+        Check(stats.emitted == 3, "coverage counts every visited instruction");
+        Check(stats.unhandled == 2,
               "coverage counts explicit runtime fallbacks");
-        Check(stats.KnownTranslatedInstructions() == 1,
+        Check(stats.TranslatedInstructions() == 1,
               "coverage derives the known translated instruction count");
-        Check(stats.known_unhandled_by_op0.at(0xC) == 2,
+        Check(stats.unhandled_by_group.at(0xC) == 2,
               "coverage groups unknown instructions by op0");
-        const auto& signature = stats.known_unhandled_by_signature.at(0xB9C00000U);
-        Check(signature.count == 1 && signature.example_instruction == 0xB9C0019FU &&
+        const auto& signature = stats.unhandled_by_signature.at(0xB9C00000U);
+        Check(signature.count == 1 && signature.example_insn == 0xB9C0019FU &&
                   signature.example_pc == 0x1000,
               "coverage records a stable signature example and guest PC");
 
