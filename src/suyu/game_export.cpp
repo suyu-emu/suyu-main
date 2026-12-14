@@ -3816,9 +3816,9 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
             LOG_INFO(Frontend,
                      "AOT coverage [{}]: {} blocks, {} instructions emitted, {} unhandled "
                      "({:.2f}%), {} distinct opcode signatures",
-                     mod.name.toStdString(), stats.blocks, stats.emitted, stats.unhandled,
-                     unhandled_pct, stats.unhandled_by_signature.size());
-            for (const auto& [group, count] : stats.unhandled_by_group) {
+                     mod.name.toStdString(), stats.blocks, stats.emitted, stats.known_unhandled_instructions,
+                     unhandled_pct, stats.known_unhandled_by_signature.size());
+            for (const auto& [group, count] : stats.known_unhandled_by_op0) {
                 LOG_INFO(Frontend, "AOT coverage [{}]:   unhandled {}: {}",
                          mod.name.toStdString(), suyu::recomp::EncodingGroupName(group), count);
             }
