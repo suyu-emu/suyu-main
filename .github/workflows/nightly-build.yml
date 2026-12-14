@@ -67,6 +67,13 @@ jobs:
             libegl-dev libdrm-dev libgbm-dev libvulkan-dev \
             qt6-base-dev qt6-base-private-dev qt6-multimedia-dev qt6-tools-dev \
             qt6-svg-dev qt6-webengine-dev qt6-charts-dev
+      - name: Install frozen headers for Qt moc
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          sudo mkdir -p /usr/local/include/frozen
+          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
       - name: Install CMake 3.31
         run: |
           V=3.31.6
@@ -128,6 +135,14 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Install frozen headers for Qt moc (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          echo "INCLUDE=$PWD/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
       - name: Configure
         shell: bash
         env:
@@ -166,6 +181,13 @@ jobs:
               -c submodule."externals/nxapi".update=none \
               -c submodule."externals/nx-optimizer".update=none \
               submodule update --init --recursive --depth=1
+      - name: Install frozen headers for Qt moc
+        run: |
+          mkdir -p .cache/cpm/frozen/61dce5ae18
+          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
+            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
+          sudo mkdir -p /usr/local/include/frozen
+          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
       - name: Install deps
         run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
       - name: Configure
