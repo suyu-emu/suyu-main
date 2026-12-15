@@ -3878,7 +3878,7 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
     }
 
             const QString mod_dir = QFileInfo(output_path).absolutePath();
-            const QString cmake = FindCMakeExecutable();
+            const QString cmake = FindBestCmakeExecutable();
             const QString build_dir = mod_dir + QDir::separator() + QStringLiteral("build");
             QString configure_log;
             QString build_log;
