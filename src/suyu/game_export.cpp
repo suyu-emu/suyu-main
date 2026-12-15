@@ -63,6 +63,7 @@
 
 #include "common/assert.h"
 #include "core/file_sys/program_metadata.h"
+#include "core/loader/nso.h"
 #include "frontend_common/content_manager.h"
 #include "common/logging/log.h"
 #include "common/settings.h"
@@ -258,7 +259,7 @@ static bool CopyTitleSaveData(const QString& save_root, const QString& dst_root,
 // Saves and the shader cache are optional, chosen per export, and always
 // scoped to this title. The per-game configuration is not copied as a file:
 // SeedPortableConfig takes only allowlisted settings from it.
-static bool CopyPortableSupportData(quint64 program_id, const QString& package_root,
+[[maybe_unused]] static bool CopyPortableSupportData(quint64 program_id, const QString& package_root,
                                     bool include_save, bool include_shader, QString* error) {
     const QString title_id_hex = QStringLiteral("%1").arg(program_id, 16, 16, QLatin1Char('0')).toUpper();
     const QString output_user_root = package_root + QStringLiteral("/user");
@@ -991,7 +992,7 @@ static bool PrepareAotSourcePackage(const QString& pkg_dir, const QString& packa
     return out.status() == QTextStream::Ok;
 }
 
-static bool ReadCachedFallbackPolicy(const QByteArray& manifest, bool requested,
+[[maybe_unused]] static bool ReadCachedFallbackPolicy(const QByteArray& manifest, bool requested,
                                      QStringList& cached_modules) {
     const auto document = QJsonDocument::fromJson(manifest);
     if (!document.isObject()) {
@@ -2357,7 +2358,7 @@ static bool ComputeNsoSha256(std::span<const std::uint8_t> source,
            digest_size == static_cast<unsigned int>(digest.size());
 }
 
-static std::optional<NsoAnalysisResult> AnalyzeNsoFile(const FileSys::VirtualFile& nso_file,
+[[maybe_unused]] static std::optional<NsoAnalysisResult> AnalyzeNsoFile(const FileSys::VirtualFile& nso_file,
                                                        bool full_scan) {
     if (!nso_file) {
         return std::nullopt;
@@ -2446,12 +2447,13 @@ static std::optional<NsoAnalysisResult> AnalyzeNsoFile(const FileSys::VirtualFil
 
 // Record only the files selected by the runtime patch manager for these build IDs.
 // Patch files outside LayeredExeFS still contribute explicitly to the cache key.
-static std::optional<QJsonObject> BakedPatchManifest(
+[[maybe_unused]] static std::optional<QJsonObject> BakedPatchManifest(
     const std::vector<FileSys::VirtualFile>& modules, const FileSys::PatchManager& manager) {
     std::map<QString, std::map<QString, QJsonObject>> selected;
     std::map<QString, FileSys::VirtualDir> selected_directories;
     for (const auto& module : modules) {
         Loader::NSOHeader header{};
+        (void)header;
         if (module->ReadObject(&header) != sizeof(header) ||
             header.magic != Common::MakeMagic('N', 'S', 'O', '0')) continue;
         for (const auto& patch : manager.GetNSOPatches(header.build_id)) {
@@ -2968,7 +2970,7 @@ static QString FindBestCmakeExecutable() {
 // parent hangs in waitForFinished, the child hangs in write, and no compiler
 // ever gets spawned for the remaining files. Everything read is accumulated
 // into `captured` so callers still get the full log for diagnostics.
-static int RunProcessDrained(QProcess& proc, const QString& program, const QStringList& args,
+[[maybe_unused]] static int RunProcessDrained(QProcess& proc, const QString& program, const QStringList& args,
                              QString* captured = nullptr,
                              const std::function<void(const QString&)>& on_output = {}) {
     QString sink;
@@ -3875,6 +3877,8 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
         }
     }
 
+            const QString mod_dir = QFileInfo(output_path).absolutePath();
+            const QString cmake = FindCMakeExecutable();
             const QString build_dir = mod_dir + QDir::separator() + QStringLiteral("build");
             QString configure_log;
             QString build_log;
