@@ -3026,7 +3026,7 @@ static QString FindBestCmakeExecutable() {
 }
 
 // The last "[done/total]" step counter ninja prints in @p text, if any.
-static bool LastBuildStep(const QString& text, int& done, int& total) {
+[[maybe_unused]] static bool LastBuildStep(const QString& text, int& done, int& total) {
     static const QRegularExpression kStep(QStringLiteral("\\[(\\d+)/(\\d+)\\]"));
     bool found = false;
     for (auto it = kStep.globalMatch(text); it.hasNext();) {
@@ -3875,7 +3875,6 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
                    "again, or choose the Source export format if you only want the generated C."));
             return {};
         }
-    }
 
             const QString mod_dir = QFileInfo(output_path).absolutePath();
             const QString cmake = FindBestCmakeExecutable();
@@ -4960,7 +4959,7 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
 // PackageNativeExport lays the package out; this has to agree with it exactly,
 // because the export now generates the cache directly at this path instead of
 // staging it elsewhere and copying it in.
-static QString AotCacheDirFor(const QString& package_root,
+[[maybe_unused]] static QString AotCacheDirFor(const QString& package_root,
                               GameExportDialog::TargetPlatform platform) {
     switch (platform) {
     case GameExportDialog::TargetPlatform::Linux:
@@ -5011,7 +5010,7 @@ static bool WriteGameSourceRecord(const QString& package_root, const QString& ro
 // An exported game loads the update suyu has installed, or one bundled in the game file.
 // An update used from anywhere else (an SD card folder, a game-list folder) would not be
 // there when the package starts, so the export asks for it to be installed first.
-static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id) {
+[[maybe_unused]] static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id) {
     if (program_id == 0) {
         return {};
     }
@@ -5640,7 +5639,7 @@ static bool ReadIconAndTitleFromRom(Core::System& system, const QString& rom_pat
 // Licensing that travels with every local export. The emulator code in it is suyu's,
 // under the GPL, with its runtime libraries under their own licenses; the game
 // material in it is not suyu's and is not covered by, or published under, any of them.
-static bool WriteLicenseNotices(const QString& package_root, bool uses_aot) {
+[[maybe_unused]] static bool WriteLicenseNotices(const QString& package_root, bool uses_aot) {
     const QString dir = package_root + QStringLiteral("/LICENSES");
     if (!QDir().mkpath(dir)) {
         return false;
@@ -5737,7 +5736,7 @@ static QString Latin1(std::string_view text) {
 
 // The package's own record of what it is. It names no path, so a package can say what
 // it holds without saying where its owner keeps their games.
-static bool WriteExportManifest(const QString& package_root, const QString& export_id,
+[[maybe_unused]] static bool WriteExportManifest(const QString& package_root, const QString& export_id,
                                 u64 program_id, GameExportDialog::RecompileBackend backend,
                                 bool compiled, bool saves, bool shader_cache, bool settings,
                                 bool portable, int dlc_count) {
