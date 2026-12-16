@@ -1,0 +1,140 @@
+name: Yearly Eden Backport
+
+# Runs on the 1st of every month at 03:00 UTC. Cherry-picks every eden-only
+# commit (commits that exist in eden's main but not in suyu-main's default
+# branch) into a dedicated branch, skipping docs/branding/readme-only commits.
+# Each cherry-pick preserves the ORIGINAL author and committer from eden.
+# Opens a DRAFT PR that is never auto-merged. A marker file records the last
+# processed eden commit so subsequent runs only pick up newer commits.
+on:
+  schedule:
+    - cron: '0 3 1 1 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: monthly-eden-backport-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    name: Create Yearly Eden Backport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout suyu-main (default branch)
+        uses: actions/checkout@v4
+        with:
+          ref: mk8-recomp
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Fetch eden commits
+        run: |
+          git remote add eden https://github.com/eden-emulator/mirror.git
+          git fetch eden main --no-tags
+
+      - name: Cherry-pick eden-exclusive commits (preserving original authors)
+        id: backport
+        run: |
+          set -u
+          git checkout -B eden-backport mk8-recomp
+
+          BASE=$(git merge-base mk8-recomp eden/main)
+          START="$BASE"
+          if git fetch origin eden-backport --no-tags 2>/dev/null && \
+             git cat-file -e FETCH_HEAD:.eden-backport-last-commit 2>/dev/null; then
+            MARKED=$(git show FETCH_HEAD:.eden-backport-last-commit | tr -d '\r\n')
+            if [ -n "$MARKED" ] && git cat-file -e "$MARKED^{commit}" 2>/dev/null; then
+              START="$MARKED"
+            fi
+          fi
+          echo "Backport start: $START (merge-base: $BASE)"
+
+          COMMITS=$(git log --reverse --format=%H "$START..eden/main")
+          COUNT=0
+          SKIPPED=0
+          LAST="$START"
+
+          for c in $COMMITS; do
+            LAST="$c"
+            SHARED=""
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                *.md|docs/*|branding/*|.github/ISSUE_TEMPLATE/*|.github/workflows/*|.cursor/*|.qlty/*|tools/nup/*)
+                  ;;
+                *)
+                  SHARED="yes"
+                  ;;
+              esac
+            done < <(git diff-tree --no-commit-id --name-only -r "$c")
+            if [ -z "$SHARED" ]; then
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
+
+            # Preserve the ORIGINAL author AND committer from the eden commit.
+            AN=$(git log -1 --format=%an "$c")
+            AE=$(git log -1 --format=%ae "$c")
+            AD=$(git log -1 --format=%aI "$c")
+            CN=$(git log -1 --format=%cn "$c")
+            CE=$(git log -1 --format=%ce "$c")
+            CD=$(git log -1 --format=%cI "$c")
+
+            if git cherry-pick --no-commit "$c" >/dev/null 2>&1; then
+              :
+            else
+              echo "Conflicts for $c; taking eden versions for conflicted files."
+              for cf in $(git diff --name-only --diff-filter=U); do
+                git checkout --theirs -- "$cf" 2>/dev/null || git rm -f -- "$cf" 2>/dev/null || true
+              done
+              git cherry-pick --quit 2>/dev/null || true
+            fi
+            git add -A
+            GIT_AUTHOR_NAME="$AN" GIT_AUTHOR_EMAIL="$AE" GIT_AUTHOR_DATE="$AD" \
+            GIT_COMMITTER_NAME="$CN" GIT_COMMITTER_EMAIL="$CE" GIT_COMMITTER_DATE="$CD" \
+              git commit -m "$(git log -1 --format=%B "$c")" --allow-empty >/dev/null
+            COUNT=$((COUNT + 1))
+          done
+
+          echo "Applied $COUNT commits (original authors preserved); skipped $SKIPPED docs/branding commits."
+
+          EXCLUDED="README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md CHANGELOG.md docs branding .github/ISSUE_TEMPLATE .github/workflows .cursor .qlty tools/nup PROVENANCE.md"
+          for p in $EXCLUDED; do
+            git rm -rf --ignore-unmatch --quiet "$p" 2>/dev/null || true
+            git checkout mk8-recomp -- "$p" 2>/dev/null || true
+          done
+          git add -A
+          git commit -m "Exclude eden-exclusive docs/branding/tooling from backport" --allow-empty >/dev/null || true
+
+          echo "$LAST" > .eden-backport-last-commit
+          git add .eden-backport-last-commit
+          git commit -m "Mark eden backport through $LAST" --allow-empty >/dev/null
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "last=$LAST" >> "$GITHUB_OUTPUT"
+
+      - name: Push backport branch
+        run: git push --force origin eden-backport
+
+      - name: Create or refresh DRAFT PR (never auto-merged)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="Yearly Eden Backport"
+          BODY="Automated monthly backport of eden-exclusive commits into suyu-main. Original authors preserved. DRAFT - for review only; do not auto-merge. Docs, branding, README and other eden-exclusive files are excluded."
+          NUM=$(gh pr list --repo "${{ github.repository }}" --head eden-backport --base mk8-recomp --state all --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$NUM" ]; then
+            gh pr edit "$NUM" --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY" || true
+            gh pr ready "$NUM" --undo --repo "${{ github.repository }}" 2>/dev/null || true
+            gh pr edit "$NUM" --repo "${{ github.repository }}" --add-label "do-not-merge" 2>/dev/null || true
+          else
+            gh pr create --repo "${{ github.repository }}" \
+              --base mk8-recomp --head eden-backport \
+              --title "$TITLE" --body "$BODY" --draft || true
+            NUM=$(gh pr list --repo "${{ github.repository }}" --head eden-backport --base mk8-recomp --state open --json number --jq '.[0].number' 2>/dev/null || true)
+            [ -n "$NUM" ] && gh pr edit "$NUM" --repo "${{ github.repository }}" --add-label "do-not-merge" 2>/dev/null || true
+          fi
