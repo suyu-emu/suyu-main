@@ -3,6 +3,7 @@ name: Monthly Drippu Backport
 # Runs on the 1st of every month at 03:00 UTC. Cherry-picks every drippu-only
 # commit (commits that exist in drippu's main but not in suyu-main's default
 # branch) into a dedicated branch, skipping docs/branding/readme-only commits.
+# Each cherry-pick preserves the ORIGINAL author and committer from drippu.
 # Opens a DRAFT PR that is never auto-merged. A marker file records the last
 # processed drippu commit so subsequent runs only pick up newer commits.
 on:
@@ -31,25 +32,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Configure git
-        run: |
-          git config user.name "suyu-deploy[bot]"
-          git config user.email "323135325+suyu-deploy[bot]@users.noreply.github.com"
-
       - name: Fetch drippu commits
         run: |
           git remote add drippu https://github.com/suyu-emu/drippu.git
           git fetch drippu main --no-tags
 
-      - name: Cherry-pick drippu-exclusive commits
+      - name: Cherry-pick drippu-exclusive commits (preserving original authors)
         id: backport
         run: |
           set -u
-          # Start a fresh backport branch from the current suyu-main default branch.
           git checkout -B drippu-backport mk8-recomp
 
-          # Determine where to start: marker from a previous backport, otherwise
-          # the merge-base (the point where drippu forked from suyu).
           BASE=$(git merge-base mk8-recomp drippu/main)
           START="$BASE"
           if git fetch origin drippu-backport --no-tags 2>/dev/null && \
@@ -60,9 +53,7 @@ jobs:
             fi
           fi
           echo "Backport start: $START (merge-base: $BASE)"
-          echo "start=$START" >> "$GITHUB_OUTPUT"
 
-          # Collect drippu-only commits after START, oldest first.
           COMMITS=$(git log --reverse --format=%H "$START..drippu/main")
           COUNT=0
           SKIPPED=0
@@ -70,7 +61,6 @@ jobs:
 
           for c in $COMMITS; do
             LAST="$c"
-            # Determine whether this commit touches any shared code path.
             SHARED=""
             while IFS= read -r f; do
               [ -z "$f" ] && continue
@@ -82,35 +72,37 @@ jobs:
                   ;;
               esac
             done < <(git diff-tree --no-commit-id --name-only -r "$c")
-
             if [ -z "$SHARED" ]; then
               SKIPPED=$((SKIPPED + 1))
               continue
             fi
 
-            SUBJECT=$(git log -1 --format=%s "$c")
+            # Preserve the ORIGINAL author AND committer from the drippu commit.
+            AN=$(git log -1 --format=%an "$c")
+            AE=$(git log -1 --format=%ae "$c")
+            AD=$(git log -1 --format=%aI "$c")
+            CN=$(git log -1 --format=%cn "$c")
+            CE=$(git log -1 --format=%ce "$c")
+            CD=$(git log -1 --format=%cI "$c")
+
             if git cherry-pick --no-commit "$c" >/dev/null 2>&1; then
-              git add -A
-              git commit -m "Backport: $SUBJECT" -m "drippu-commit: $c" --allow-empty >/dev/null
-              COUNT=$((COUNT + 1))
+              :
             else
-              echo "Conflicts for $c ($SUBJECT); taking drippu versions for conflicted files."
+              echo "Conflicts for $c; taking drippu versions for conflicted files."
               for cf in $(git diff --name-only --diff-filter=U); do
                 git checkout --theirs -- "$cf" 2>/dev/null || git rm -f -- "$cf" 2>/dev/null || true
               done
-              git add -A
-              git commit -m "Backport: $SUBJECT" -m "drippu-commit: $c" --allow-empty >/dev/null || true
               git cherry-pick --quit 2>/dev/null || true
-              COUNT=$((COUNT + 1))
             fi
+            git add -A
+            GIT_AUTHOR_NAME="$AN" GIT_AUTHOR_EMAIL="$AE" GIT_AUTHOR_DATE="$AD" \
+            GIT_COMMITTER_NAME="$CN" GIT_COMMITTER_EMAIL="$CE" GIT_COMMITTER_DATE="$CD" \
+              git commit -m "$(git log -1 --format=%B "$c")" --allow-empty >/dev/null
+            COUNT=$((COUNT + 1))
           done
 
-          echo "Applied $COUNT shared-code commits; skipped $SKIPPED docs/branding commits."
-          # Drop every drippu-exclusive file that rode along with shared commits.
-          # git rm removes files drippu ADDED (checkout alone cannot delete new
-          # files); the checkout then restores suyu-main's own version. This
-          # keeps README/docs/branding/workflows/tooling out of the backport PR
-          # and avoids the bot pushing workflow files it does not own.
+          echo "Applied $COUNT commits (original authors preserved); skipped $SKIPPED docs/branding commits."
+
           EXCLUDED="README.md CONTRIBUTING.md ROADMAP.md LEGAL.md MIGRATION.md CHANGELOG.md docs branding .github/ISSUE_TEMPLATE .github/workflows .cursor .qlty tools/nup PROVENANCE.md"
           for p in $EXCLUDED; do
             git rm -rf --ignore-unmatch --quiet "$p" 2>/dev/null || true
@@ -118,7 +110,7 @@ jobs:
           done
           git add -A
           git commit -m "Exclude drippu-exclusive docs/branding/tooling from backport" --allow-empty >/dev/null || true
-          # Record the last processed drippu commit so next month only takes newer ones.
+
           echo "$LAST" > .backport-last-commit
           git add .backport-last-commit
           git commit -m "Mark drippu backport through $LAST" --allow-empty >/dev/null
@@ -133,7 +125,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TITLE="Monthly Drippu Backport"
-          BODY="Automated monthly backport of drippu-exclusive commits into suyu-main. DRAFT - for review only; do not auto-merge. Docs, branding, README and other drippu-exclusive files are excluded."
+          BODY="Automated monthly backport of drippu-exclusive commits into suyu-main. Original authors preserved. DRAFT - for review only; do not auto-merge. Docs, branding, README and other drippu-exclusive files are excluded."
           NUM=$(gh pr list --repo "${{ github.repository }}" --head drippu-backport --base mk8-recomp --state all --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$NUM" ]; then
             gh pr edit "$NUM" --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY" || true
