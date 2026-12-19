@@ -142,7 +142,8 @@ jobs:
           mkdir -p .cache/cpm/frozen/61dce5ae18
           curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
             | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          echo "INCLUDE=$PWD/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
+          WIN_ROOT="$(pwd -W)"
+          echo "INCLUDE=$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
       - name: Configure
         shell: bash
         env:
