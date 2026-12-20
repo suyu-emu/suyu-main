@@ -7,9 +7,13 @@ on:
         description: "Android API level (e.g. android-26)"
         required: false
         default: "android-26"
+      release_tag:
+        description: "GitHub Release tag (leave empty to auto-generate)"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-libretro-android:
@@ -97,9 +101,20 @@ jobs:
           ls -lh _pkg/suyu_libretro_android.so suyu-libretro-android-arm64.zip
           sha256sum _pkg/suyu_libretro_android.so suyu-libretro-android-arm64.zip
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: suyu-libretro-android-arm64
-          path: suyu-libretro-android-arm64.zip
-          if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          sha256sum suyu-libretro-android-arm64.zip > SHA256SUMS.txt
+          TAG="${INPUT_TAG:-libretro-android-$(date -u +%Y%m%d)-${GITHUB_SHA::8}}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" suyu-libretro-android-arm64.zip SHA256SUMS.txt --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" suyu-libretro-android-arm64.zip SHA256SUMS.txt \
+              -R "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Suyu Libretro Core (Android ARM64 Vulkan) - $TAG" \
+              --notes "Built from ${{ github.repository }}@${{ github.sha }} (Run ${{ github.run_id }}). Android arm64-v8a libretro core with Vulkan Context Negotiation v2 verified."
+          fi
