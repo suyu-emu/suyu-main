@@ -136,14 +136,14 @@ jobs:
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
       - name: Install frozen headers for Qt moc (Windows)
-        if: matrix.platform == 'windows'
         shell: bash
         run: |
           mkdir -p .cache/cpm/frozen/61dce5ae18
           curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
             | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          WIN_ROOT="$(pwd -W)"
-          echo "INCLUDE=$WIN_ROOT/.cache/cpm/frozen/61dce5ae18/include;${INCLUDE:-}" >> $GITHUB_ENV
+          # Place headers next to qt_string_lookup.h so the quoted include
+          # resolves locally regardless of MSVC's include path handling.
+          cp -r .cache/cpm/frozen/61dce5ae18/include/frozen src/qt_common/frozen
       - name: Configure
         shell: bash
         env:
