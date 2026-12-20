@@ -1,0 +1,93 @@
+name: Build suyu libretro core (Android ARM64 Vulkan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      android_platform:
+        description: "Android API level (e.g. android-26)"
+        required: false
+        default: "android-26"
+
+permissions:
+  contents: read
+
+jobs:
+  build-libretro-android:
+    name: Libretro core (Android arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules
+        run: |
+          git             -c submodule."externals/ownfoil".update=none             -c submodule."externals/nxdumptool".update=none             -c submodule."externals/nxapi".update=none             -c submodule."externals/nx-optimizer".update=none             submodule update --init --recursive --depth=1
+
+      - name: Fix submodule headers
+        run: |
+          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
+          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
+            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
+          fi
+
+      - name: Install native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools zip perl
+
+      - name: Install Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -B build             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM="${{ inputs.android_platform || 'android-26' }}"             -DCMAKE_BUILD_TYPE=Release             -DSUYU_BUILD_LIBRETRO_CORE=ON             -DSUYU_ANDROID_LIBRETRO=ON             -DYUZU_USE_BUNDLED_OPENSSL=OFF             -DENABLE_QT=OFF             -DYUZU_CMD=OFF             -DYUZU_TESTS=OFF             -DENABLE_WEB_SERVICE=OFF             -DENABLE_LIBUSB=OFF             -GNinja 2>&1 | tee cmake_configure.log
+
+      - name: Upload cmake log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmake-log-libretro-android
+          path: cmake_configure.log
+
+      - name: Build
+        run: cmake --build build --target suyu_libretro -j"$(nproc)" 2>&1 | tee cmake_build.log
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-libretro-android
+          path: cmake_build.log
+
+      - name: Package and verify
+        run: |
+          set -euo pipefail
+          rm -rf _pkg && mkdir _pkg
+          CORE_SO="$(find build -name '*suyu_libretro*.so' -print -quit)"
+          if [ -z "$CORE_SO" ]; then
+            echo "ERROR: built suyu_libretro .so not found"
+            exit 1
+          fi
+          cp "$CORE_SO" _pkg/suyu_libretro_android.so
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug _pkg/suyu_libretro_android.so
+          file _pkg/suyu_libretro_android.so
+          if ! strings _pkg/suyu_libretro_android.so | grep -q "frames are handed to the frontend"; then
+            echo "ERROR: built .so does NOT contain Vulkan Context Negotiation v2!"
+            exit 1
+          fi
+          echo "Verified: Vulkan Context Negotiation v2 is compiled into suyu_libretro_android.so"
+          (cd _pkg && zip -9 ../suyu-libretro-android-arm64.zip suyu_libretro_android.so)
+          ls -lh _pkg/suyu_libretro_android.so suyu-libretro-android-arm64.zip
+          sha256sum _pkg/suyu_libretro_android.so suyu-libretro-android-arm64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: suyu-libretro-android-arm64
+          path: suyu-libretro-android-arm64.zip
+          if-no-files-found: error
