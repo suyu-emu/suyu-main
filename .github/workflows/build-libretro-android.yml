@@ -35,17 +35,27 @@ jobs:
       - name: Install native deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools zip perl
+          sudo apt-get install -y ninja-build glslang-tools zip unzip perl pkg-config nasm autoconf automake libtool
 
       - name: Install Android NDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
+      - name: Download nx_tzdb
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nx_tzdb"
+          curl -fsSL --retry 5 --retry-delay 3 \
+            -o "$RUNNER_TEMP/nx_tzdb.zip" \
+            "https://git.crueter.xyz/misc/tzdb_to_nx/releases/download/250725/250725.zip"
+          unzip -q "$RUNNER_TEMP/nx_tzdb.zip" -d "$RUNNER_TEMP/nx_tzdb"
+          test -d "$RUNNER_TEMP/nx_tzdb/zoneinfo"
+
       - name: Configure
         run: |
           set -o pipefail
-          cmake -B build             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM="${{ inputs.android_platform || 'android-26' }}"             -DCMAKE_BUILD_TYPE=Release             -DSUYU_BUILD_LIBRETRO_CORE=ON             -DSUYU_ANDROID_LIBRETRO=ON             -DYUZU_USE_BUNDLED_OPENSSL=OFF             -DENABLE_QT=OFF             -DYUZU_CMD=OFF             -DYUZU_TESTS=OFF             -DENABLE_WEB_SERVICE=OFF             -DENABLE_LIBUSB=OFF             -GNinja 2>&1 | tee cmake_configure.log
+          cmake -B build             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM="${{ inputs.android_platform || 'android-26' }}"             -DCMAKE_BUILD_TYPE=Release             -DSUYU_BUILD_LIBRETRO_CORE=ON             -DSUYU_ANDROID_LIBRETRO=ON             -DYUZU_USE_BUNDLED_OPENSSL=OFF -DYUZU_TZDB_PATH="$RUNNER_TEMP/nx_tzdb"             -DENABLE_QT=OFF             -DYUZU_CMD=OFF             -DYUZU_TESTS=OFF             -DENABLE_WEB_SERVICE=OFF             -DENABLE_LIBUSB=OFF             -GNinja 2>&1 | tee cmake_configure.log
 
       - name: Upload cmake log
         if: failure()
@@ -55,7 +65,9 @@ jobs:
           path: cmake_configure.log
 
       - name: Build
-        run: cmake --build build --target suyu_libretro -j"$(nproc)" 2>&1 | tee cmake_build.log
+        run: |
+          set -o pipefail
+          cmake --build build --target suyu_libretro -j"$(nproc)" 2>&1 | tee cmake_build.log
 
       - name: Upload build log on failure
         if: failure()
