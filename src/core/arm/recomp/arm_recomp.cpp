@@ -1619,6 +1619,9 @@ struct ArmRecomp::Impl {
     bool uses_wall_clock{};
 #ifndef SUYU_NO_JIT
     std::unique_ptr<ArmDynarmic64> fallback{};
+    // The fallback as SignalInterrupt sees it: that runs on another thread, so
+    // it reads this published copy, never the unique_ptr being assigned here.
+    std::atomic<ArmDynarmic64*> fallback_signal_target{nullptr};
 #endif
     bool in_fallback{false};
     bool fallback_unavailable{false};
@@ -1728,6 +1731,7 @@ bool ArmRecomp::EnterFallback() {
         impl->fallback = std::make_unique<ArmDynarmic64>(
             impl->system, impl->uses_wall_clock, impl->owner_process,
             static_cast<DynarmicExclusiveMonitor&>(*impl->exclusive_monitor), impl->core_index);
+        impl->fallback_signal_target.store(impl->fallback.get(), std::memory_order_release);
         LOG_WARNING(Core_ARM, "recomp: created JIT fallback for uncovered code");
     }
     impl->in_fallback = true;
@@ -1748,7 +1752,11 @@ HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
     // working unchanged no matter which engine actually ran.
     impl->ctx.pending_svc = kNoPendingSvc;
     impl->ctx.halted = 0;
-    impl->interrupted.store(false, std::memory_order_relaxed);
+    // An interrupt can arrive before the JIT exists to be told, or between the
+    // kernel marking this core as running and this call: stop for it now.
+    if (impl->interrupted.exchange(false, std::memory_order_acq_rel)) {
+        return HaltReason::BreakLoop;
+    }
 
     Kernel::Svc::ThreadContext tctx{};
     this->GetContext(tctx);
@@ -1761,6 +1769,10 @@ HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
     this->SetContext(tctx);
     if (True(hr & HaltReason::SupervisorCall)) {
         impl->ctx.pending_svc = impl->fallback->GetSvcNumber();
+    }
+    // The JIT stopped for the interrupt that also set this flag.
+    if (True(hr & HaltReason::BreakLoop)) {
+        impl->interrupted.store(false, std::memory_order_release);
     }
 
     if (True(hr & HaltReason::SupervisorCall)) {
@@ -1922,7 +1934,9 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
         return RunFallback(thread);
     }
 
-    impl->interrupted.store(false, std::memory_order_relaxed);
+    // The interrupt flag is not cleared here: the kernel can signal between
+    // marking this core as running and this call, and that signal must stop
+    // the loop below. It is consumed only where it is acted on.
     impl->ctx.halted = 0;
 
     while (!impl->ctx.halted) {
@@ -1936,7 +1950,7 @@ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
         if (impl->core_index < g_current_pcs.size()) {
             g_current_pcs[impl->core_index].store(impl->ctx.pc, std::memory_order_relaxed);
         }
-        if (impl->interrupted.load(std::memory_order_relaxed)) {
+        if (impl->interrupted.exchange(false, std::memory_order_acq_rel)) {
             return HaltReason::BreakLoop;
         }
 
@@ -2538,12 +2552,12 @@ u32 ArmRecomp::GetSvcNumber() const {
 }
 
 void ArmRecomp::SignalInterrupt(Kernel::KThread* thread) {
-    impl->interrupted.store(true, std::memory_order_relaxed);
+    impl->interrupted.store(true, std::memory_order_release);
     // While the JIT is running this thread it is the one that has to be woken;
     // the flag above is only read by the recompiled dispatch loop.
 #ifndef SUYU_NO_JIT
-    if (impl->fallback) {
-        impl->fallback->SignalInterrupt(thread);
+    if (auto* const fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->SignalInterrupt(thread);
     }
 #else
     (void)thread;
