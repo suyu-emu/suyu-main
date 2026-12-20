@@ -2462,7 +2462,10 @@ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
 
 void ArmRecomp::ClearInstructionCache() {
 #ifndef SUYU_NO_JIT
-    if (impl->fallback) impl->fallback->ClearInstructionCache();
+    // Called from other cores: read the published fallback, not the unique_ptr.
+    if (auto* const fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->ClearInstructionCache();
+    }
 #endif
     // ABI 5 blocks verify bytes on every entry; GG1 blocks do once the
     // generation moves.
@@ -2471,7 +2474,9 @@ void ArmRecomp::ClearInstructionCache() {
 
 void ArmRecomp::InvalidateCacheRange(u64 addr, std::size_t size) {
 #ifndef SUYU_NO_JIT
-    if (impl->fallback) impl->fallback->InvalidateCacheRange(addr, size);
+    if (auto* const fallback = impl->fallback_signal_target.load(std::memory_order_acquire)) {
+        fallback->InvalidateCacheRange(addr, size);
+    }
 #endif
     RecompGuardGen::OnInvalidate(addr, size);
 }
