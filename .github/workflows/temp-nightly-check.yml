@@ -67,20 +67,26 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: Install MinGW OpenSSL (Windows)
+      - name: Install MinGW OpenSSL and libusb (Windows)
         if: matrix.platform == 'windows'
         shell: bash
         run: |
           # libretro builds use the runner's MinGW GCC (C:/mingw64/bin/cc.exe),
           # so system OpenSSL must be the MinGW build, not choco's MSVC .lib.
           # MSYS2 ships on the image but is not added to PATH.
-          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
-          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
+          # Without libusb the build tries to bootstrap it with autotools, which fails here.
+          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl mingw-w64-x86_64-libusb mingw-w64-x86_64-ccache mingw-w64-x86_64-autotools
+          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl mingw-w64-x86_64-libusb mingw-w64-x86_64-ccache mingw-w64-x86_64-autotools
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
           brew update
           brew install cmake ninja pkgconf boost ffmpeg sdl3 libusb enet glslang nasm
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: temp-ccache-${{ github.sha }}
+          restore-keys: temp-ccache-
       - name: Configure
         shell: bash
         env:
@@ -95,7 +101,7 @@ jobs:
             # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
             # is incompatible with the MinGW GCC used by this job).
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DYUZU_USE_BUNDLED_FFMPEG=ON \
+                             -DYUZU_USE_BUNDLED_FFMPEG=ON -DCMAKE_C_COMPILER_LAUNCHER=C:/msys64/mingw64/bin/ccache.exe -DCMAKE_CXX_COMPILER_LAUNCHER=C:/msys64/mingw64/bin/ccache.exe \
                              -DCMAKE_PREFIX_PATH=C:/msys64/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
@@ -107,12 +113,15 @@ jobs:
             -DSUYU_BUILD_LIBRETRO_CORE=ON "${extra[@]}"
       - name: Build
         shell: bash
-        run: |
-          if [ '${{ matrix.platform }}' = windows ]; then
-            # libusb's bootstrap needs autoreconf, make and sh from MSYS2
-            export PATH="/c/msys64/mingw64/bin:/c/msys64/usr/bin:$PATH"
-          fi
-          cmake --build build --target suyu_libretro -- -k 0
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/ccache
+          CCACHE_SLOPPINESS: pch_defines,time_macros
+        run: cmake --build build --target suyu_libretro -- -k 0
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ccache
+          key: temp-ccache-${{ github.sha }}
       - name: Collect
         shell: bash
         run: |
