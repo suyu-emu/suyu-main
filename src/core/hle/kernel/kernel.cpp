@@ -211,6 +211,8 @@ struct KernelCore::Impl {
         // destroy its locals and exit, which guest threads can't do once the cores are shut down,
         // so wait for the threads as well. If the cores never ran, neither did the guest threads.
         const bool wait_for_threads = system.GetCpuManager().IsRunning();
+        const auto start = std::chrono::steady_clock::now();
+        bool warned = false;
         while (true) {
             // Ensures all servers gracefully shutdown, including any registered since last time.
             std::vector<std::unique_ptr<Service::ServerManager>> managers;
@@ -222,6 +224,12 @@ struct KernelCore::Impl {
 
             if (!wait_for_threads || !AreServiceThreadsRunning()) {
                 break;
+            }
+            // Going on without them would free what they still use, so only report it.
+            if (!warned && std::chrono::steady_clock::now() - start > std::chrono::seconds{5}) {
+                LOG_WARNING(Kernel, "Still waiting for service threads to end ({} host threads)",
+                            running_host_threads.load());
+                warned = true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         }
