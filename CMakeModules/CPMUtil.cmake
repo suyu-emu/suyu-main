@@ -210,7 +210,7 @@ function(cpm_download url file)
 
     # TODO: use return code or something
     if (NOT code EQUAL 0)
-        fatal("Download for ${pkg_url} failed after 5 tries")
+        fatal("Download for ${url} failed after 6 tries")
     endif()
 endfunction()
 
