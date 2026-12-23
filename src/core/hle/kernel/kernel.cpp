@@ -4,9 +4,11 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -205,9 +207,41 @@ struct KernelCore::Impl {
     }
 
     void CloseServices() {
-        // Ensures all servers gracefully shutdown.
-        std::scoped_lock lk{server_lock};
-        server_managers.clear();
+        // Destroying a server only waits for its loop to stop. The service's thread still has to
+        // destroy its locals and exit, which guest threads can't do once the cores are shut down,
+        // so wait for the threads as well. If the cores never ran, neither did the guest threads.
+        const bool wait_for_threads = system.GetCpuManager().IsRunning();
+        while (true) {
+            // Ensures all servers gracefully shutdown, including any registered since last time.
+            std::vector<std::unique_ptr<Service::ServerManager>> managers;
+            {
+                std::scoped_lock lk{server_lock};
+                managers.swap(server_managers);
+            }
+            managers.clear();
+
+            if (!wait_for_threads || !AreServiceThreadsRunning()) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+
+        for (auto* const thread : guest_service_threads) {
+            thread->Close(system.Kernel());
+        }
+        guest_service_threads.clear();
+    }
+
+    bool AreServiceThreadsRunning() {
+        if (running_host_threads.load() != 0) {
+            return true;
+        }
+        // A thread is signaled once it has terminated and is off its core.
+        auto& kernel = system.Kernel();
+        KScopedSchedulerLock sl{kernel};
+        return std::ranges::any_of(guest_service_threads, [&kernel](const KThread* thread) {
+            return !thread->IsSignaled(kernel);
+        });
     }
 
     void InitializePhysicalCores() {
@@ -789,6 +823,10 @@ struct KernelCore::Impl {
     std::mutex server_lock;
     std::vector<std::unique_ptr<Service::ServerManager>> server_managers;
 
+    // Service threads, which CloseServices waits for. The guest threads are referenced.
+    std::vector<KThread*> guest_service_threads;
+    std::atomic<size_t> running_host_threads{};
+
     std::array<std::optional<Kernel::PhysicalCore>, Core::Hardware::NUM_CPU_CORES> cores;
 
     // Next host thead ID to use, 0-3 IDs represent core threads, >3 represent others
@@ -1024,7 +1062,7 @@ void KernelCore::RegisterHostThread(KThread* existing_thread) {
     }
 }
 
-static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std::string&& thread_name, std::function<void()>&& func) {
+static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std::string&& thread_name, std::function<void()>&& func, std::atomic<size_t>& running_threads) {
     // Reserve a new thread from the process resource limit.
     KScopedResourceReservation thread_reservation(kernel, process, LimitableResource::ThreadCountMax);
     ASSERT(thread_reservation.Succeeded());
@@ -1039,7 +1077,8 @@ static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std
     // Register the thread.
     KThread::Register(kernel, thread);
 
-    return std::jthread([&kernel, thread, thread_name_{std::move(thread_name)}, func_{std::move(func)}] {
+    ++running_threads;
+    return std::jthread([&kernel, &running_threads, thread, thread_name_{std::move(thread_name)}, func_{std::move(func)}] {
         // Set the thread name.
         Common::SetCurrentThreadName(thread_name_.c_str());
 
@@ -1052,6 +1091,9 @@ static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std
         // Close the thread.
         // This will free the process if it is the last reference.
         thread->Close(kernel);
+
+        // Nothing may touch the kernel after this.
+        --running_threads;
     });
 }
 
@@ -1071,7 +1113,7 @@ std::jthread KernelCore::RunOnHostCoreProcess(std::string&& process_name,
     KProcess::Register(*this, process);
 
     // Run the host thread.
-    return RunHostThreadFunc(*this, process, std::move(process_name), std::move(func));
+    return RunHostThreadFunc(*this, process, std::move(process_name), std::move(func), impl->running_host_threads);
 }
 
 std::jthread KernelCore::RunOnHostCoreThread(std::string&& thread_name,
@@ -1080,7 +1122,7 @@ std::jthread KernelCore::RunOnHostCoreThread(std::string&& thread_name,
     KProcess* process = GetCurrentProcessPointer(*this);
 
     // Run the host thread.
-    return RunHostThreadFunc(*this, process, std::move(thread_name), std::move(func));
+    return RunHostThreadFunc(*this, process, std::move(thread_name), std::move(func), impl->running_host_threads);
 }
 
 void KernelCore::RunOnGuestCoreProcess(std::string&& process_name, std::function<void()> func) {
@@ -1106,10 +1148,8 @@ void KernelCore::RunOnGuestCoreProcess(std::string&& process_name, std::function
 
     // Initialize the thread.
     KThread* thread = KThread::Create(*this);
-    // Running holds a reference of its own, which termination releases
-    SCOPE_EXIT {
-        thread->Close(*this);
-    };
+    // Running holds a reference of its own, which termination releases. CloseServices releases ours.
+    impl->guest_service_threads.push_back(thread);
     ASSERT(R_SUCCEEDED(KThread::InitializeServiceThread(
         System(), thread, std::move(func), ServiceThreadPriority, ServiceThreadCore, process)));
 

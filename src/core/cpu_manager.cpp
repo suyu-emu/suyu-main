@@ -40,6 +40,7 @@ void CpuManager::Shutdown() {
             core_data[core].host_thread.join();
         }
     }
+    is_running = false;
 }
 
 void CpuManager::GuestThreadFunction(Kernel::KernelCore& kernel) {

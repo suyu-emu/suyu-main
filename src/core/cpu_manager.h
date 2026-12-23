@@ -52,7 +52,13 @@ public:
     }
 
     void OnGpuReady() {
+        is_running = true;
         gpu_barrier->Sync();
+    }
+
+    /// Whether the cores have been let go by OnGpuReady and not been shut down since.
+    bool IsRunning() const {
+        return is_running;
     }
 
     void Initialize();
@@ -105,6 +111,7 @@ private:
     std::atomic<std::size_t> current_core{};
     std::size_t idle_count{};
     std::size_t num_cores{};
+    std::atomic<bool> is_running{};
     bool is_async_gpu{};
     bool is_multicore{};
 };
