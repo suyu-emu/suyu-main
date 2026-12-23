@@ -309,16 +309,15 @@ jobs:
           $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: Install MinGW OpenSSL and libusb (Windows)
+      - name: Install MinGW OpenSSL (Windows)
         if: matrix.platform == 'windows'
         shell: bash
         run: |
           # libretro builds use the runner's MinGW GCC (C:/mingw64/bin/cc.exe),
           # so system OpenSSL must be the MinGW build, not choco's MSVC .lib.
           # MSYS2 ships on the image but is not added to PATH.
-          # Without libusb the build tries to bootstrap it with autotools, which fails here.
-          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl mingw-w64-x86_64-libusb mingw-w64-x86_64-autotools
-          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl mingw-w64-x86_64-libusb mingw-w64-x86_64-autotools
+          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
+          /c/msys64/usr/bin/pacman.exe -Q mingw-w64-x86_64-openssl mingw-w64-x86_64-autotools
       - name: Install dependencies (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -337,8 +336,9 @@ jobs:
             linux*) extra+=(-Dfmt_FORCE_BUNDLED=ON) ;;
             # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
             # is incompatible with the MinGW GCC used by this job).
+            # libusb only drives GameCube adapters, and MSYS2 has no MINGW64 package of it.
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
-                             -DYUZU_USE_BUNDLED_FFMPEG=ON \
+                             -DYUZU_USE_BUNDLED_FFMPEG=ON -DENABLE_LIBUSB=OFF \
                              -DCMAKE_PREFIX_PATH=C:/msys64/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
