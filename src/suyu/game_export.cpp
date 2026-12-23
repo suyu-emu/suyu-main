@@ -270,8 +270,13 @@ static bool CopyPortableSupportData(quint64 program_id, const QString& package_r
         const QString nand_save_root =
             FromFsPath(Common::FS::GetSuyuPath(Common::FS::SuyuPath::NANDDir)) +
             QStringLiteral("/user/save");
-        if (!CopyTitleSaveData(nand_save_root, output_user_root + QStringLiteral("/nand/user/save"),
-                               program_id, error)) {
+        const QString package_save_root = output_user_root + QStringLiteral("/nand/user/save");
+        // A later program of a multi-program game can save under its own ID as well as the
+        // application's.
+        const quint64 base_id = FileSys::GetBaseTitleID(program_id);
+        if (!CopyTitleSaveData(nand_save_root, package_save_root, base_id, error) ||
+            (program_id != base_id &&
+             !CopyTitleSaveData(nand_save_root, package_save_root, program_id, error))) {
             return false;
         }
     }
@@ -327,6 +332,19 @@ void GameExportDialog::SetupUi() {
     auto* rom_browse_btn = new QPushButton(tr("Browse..."), this);
     rom_row->addWidget(rom_browse_btn);
     layout->addLayout(rom_row);
+
+    // A collection NSP holds several programs, and the first is often only a launcher. The
+    // picker appears when the selected file holds more than one; the first stays the default.
+    program_row = new QWidget(this);
+    auto* program_layout = new QHBoxLayout(program_row);
+    program_layout->setContentsMargins(0, 0, 0, 0);
+    program_layout->addWidget(new QLabel(tr("Program:"), program_row));
+    program_combo = new QComboBox(program_row);
+    program_combo->setToolTip(
+        tr("This file holds several programs. The export recompiles and starts the one chosen here."));
+    program_layout->addWidget(program_combo, 1);
+    program_row->setVisible(false);
+    layout->addWidget(program_row);
 
     // What an export runs with: the keys and firmware installed in suyu, and the selected game
     // file. Keys and firmware are never copied into a package.
@@ -666,6 +684,11 @@ void GameExportDialog::SetupUi() {
             RefreshUpdateStatus();
         }
     });
+    connect(program_combo, &QComboBox::currentIndexChanged, this, [this] {
+        if (!export_in_progress) {
+            RefreshUpdateStatus();
+        }
+    });
     RefreshUpdateStatus();
     const auto update_options = [this, note_label](int) {
         const bool is_windows = platform_combo->currentData().toInt() ==
@@ -882,7 +905,10 @@ static bool NpdmMatchesTitle(const QString& exefs_dir, u64 program_id, QString* 
 
 // Fingerprint the effective files the recompiler will consume, including the
 // file names. A ROM path or mtime alone does not identify an installed update.
-static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& directory) {
+// With skip_patches, IPS and IPSwitch files that mods layered into vdir are left out: they
+// change modules when those load, not which build of the game this is.
+static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& directory,
+                              bool skip_patches = false) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     constexpr u64 chunk_size = 4ULL * 1024 * 1024;
     const auto add_file_identity = [&hash](const QByteArray& name, u64 size) {
@@ -895,6 +921,11 @@ static QString HashExeFsFiles(const FileSys::VirtualDir& vdir, const QString& di
     };
     if (vdir) {
         auto files = vdir->GetFiles();
+        if (skip_patches) {
+            std::erase_if(files, [](const auto& file) {
+                return file->GetExtension() == "ips" || file->GetExtension() == "pchtxt";
+            });
+        }
         std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
             return a->GetName() < b->GetName();
         });
@@ -1179,6 +1210,11 @@ void GameExportDialog::TriggerExportForTesting(const QString& rom_path, const QS
         }
     }
     SetRomPath(rom_path);
+    if (test_options_.program_index >= 0) {
+        RefreshProgramList();
+        program_combo->setCurrentIndex(program_combo->findData(
+            QVariant::fromValue<qulonglong>(test_options_.program_index)));
+    }
     test_app_version = app_version;
     test_display_version = display_version;
     if (full_scan >= 0 && aot_full_scan_checkbox) {
@@ -1300,8 +1336,59 @@ static bool RomFileIncludesUpdate(const QString& rom_path, u64 program_id) {
     return update != nullptr && update->GetExeFS() != nullptr;
 }
 
+// The programs of an NSP, or an XCI's secure partition, as title IDs in ascending order. A
+// program's index is its title ID minus the first one's, which is what the loader takes as
+// program_index. Empty for a file that is not such a container.
+static std::vector<u64> ListRomPrograms(const QString& rom_path) {
+    std::vector<u64> programs;
+    const auto nsp = OpenRomContainer(rom_path);
+    if (!nsp) {
+        return programs;
+    }
+    for (const auto& [title_id, records] : nsp->GetNCAs()) {
+        // Update programs carry 0x800 in the title ID; the base game's programs are listed.
+        if ((title_id & 0x800) == 0 &&
+            records.contains({FileSys::TitleType::Application,
+                              FileSys::ContentRecordType::Program})) {
+            programs.push_back(title_id);
+        }
+    }
+    return programs;
+}
+
+void GameExportDialog::RefreshProgramList() {
+    const QString path = rom_path_edit->text();
+    if (path == program_list_path) {
+        return;
+    }
+    program_list_path = path;
+    const QSignalBlocker blocker{program_combo};
+    program_combo->clear();
+    const auto programs = ListRomPrograms(path);
+    if (programs.size() > 1) {
+        for (const u64 title_id : programs) {
+            program_combo->addItem(
+                tr("Program %1 (%2)")
+                    .arg(title_id - programs.front())
+                    .arg(QStringLiteral("%1").arg(title_id, 16, 16, QLatin1Char('0')).toUpper()),
+                QVariant::fromValue<qulonglong>(title_id - programs.front()));
+        }
+    }
+    program_row->setVisible(program_combo->count() > 1);
+}
+
+std::size_t GameExportDialog::SelectedProgramIndex() const {
+    if (!program_combo || !program_row || program_row->isHidden() ||
+        program_combo->currentIndex() < 0) {
+        return 0;
+    }
+    return static_cast<std::size_t>(program_combo->currentData().toULongLong());
+}
+
 quint64 GameExportDialog::SelectedProgramId() const {
-    if (rom_program_id != 0) {
+    const std::size_t program_index = SelectedProgramIndex();
+    // The library supplies the first program's ID; a later program has its own.
+    if (rom_program_id != 0 && program_index == 0) {
         return rom_program_id;
     }
     const QString path = rom_path_edit->text();
@@ -1321,15 +1408,16 @@ quint64 GameExportDialog::SelectedProgramId() const {
         return 0;
     }
     // Parsing opens and decrypts the container headers, so remember the answer per path.
-    if (path == cached_program_id_path) {
+    if (path == cached_program_id_path && program_index == cached_program_id_index) {
         return cached_program_id;
     }
-    const auto loader = Loader::GetLoader(system_, file);
+    const auto loader = Loader::GetLoader(system_, file, 0, program_index);
     u64 program_id{};
     if (!loader || loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {
         program_id = 0;
     }
     cached_program_id_path = path;
+    cached_program_id_index = program_index;
     cached_program_id = program_id;
     return program_id;
 }
@@ -1441,6 +1529,7 @@ void GameExportDialog::RefreshUpdateStatus() {
     if (!update_status_label) {
         return;
     }
+    RefreshProgramList();
     // Save data, shaders and per-game config are all keyed by title ID; the library may not
     // supply one (cartridge dumps, browsed files), so read it the same way the Update row does.
     // Only disable them: the dialog can refresh before the game is known, and unticking
@@ -1538,6 +1627,10 @@ bool GameExportDialog::PortableAvailable(QString* reason) const {
     if (!rom_path.endsWith(QStringLiteral(".nsp"), Qt::CaseInsensitive) &&
         !rom_path.endsWith(QStringLiteral(".xci"), Qt::CaseInsensitive)) {
         return unavailable(tr("it needs an .nsp or .xci game file."));
+    }
+    // The sealed copy of the game file starts its first program, and records no other.
+    if (SelectedProgramIndex() != 0) {
+        return unavailable(tr("it starts the first program of a game file only."));
     }
     if (platform_combo &&
         platform_combo->currentData().toInt() != static_cast<int>(TargetPlatform::Windows)) {
@@ -2192,6 +2285,7 @@ static QString BuildIdToHex(const std::array<u8, 0x20>& build_id) {
 /// Information extracted from a single NSO module.
 struct NsoAnalysisResult {
     QString name;
+    std::array<u8, 0x20> build_id{};
     QString build_id_hex;
     u32 text_vaddr{};
     u32 text_size{};
@@ -2448,6 +2542,7 @@ static std::optional<NsoAnalysisResult> AnalyzeNsoFile(const FileSys::VirtualFil
 
     NsoAnalysisResult result{};
     result.name = QString::fromStdString(nso_file->GetName());
+    result.build_id = header.build_id;
     result.build_id_hex = BuildIdToHex(header.build_id);
 
     // Extract segment metadata
@@ -2602,7 +2697,8 @@ static std::optional<QJsonObject> BakedPatchManifest(
 
 /// Attempt to get the ExeFS VirtualDir from a ROM file using the VFS infrastructure.
 static FileSys::VirtualDir ExtractExeFsFromRom(const std::string& rom_path,
-                                               Core::System& system) {
+                                               Core::System& system,
+                                               std::size_t program_index) {
     // RealVfsFile holds a raw RealVfsFilesystem& (not a shared_ptr), so a
     // locally-scoped vfs would dangle once files it opened outlive this
     // function - keep one filesystem instance alive for the process.
@@ -2701,7 +2797,7 @@ static FileSys::VirtualDir ExtractExeFsFromRom(const std::string& rom_path,
     // Try NSP
     if (ext == ".nsp") {
         const auto t_ctor_start = std::chrono::steady_clock::now();
-        auto nsp = std::make_shared<FileSys::NSP>(file);
+        auto nsp = std::make_shared<FileSys::NSP>(file, 0, program_index);
         const auto t_ctor_end = std::chrono::steady_clock::now();
         LOG_INFO(Frontend, "AOT diag: NSP ctor took {} ms",
                  std::chrono::duration_cast<std::chrono::milliseconds>(t_ctor_end - t_ctor_start).count());
@@ -2712,7 +2808,7 @@ static FileSys::VirtualDir ExtractExeFsFromRom(const std::string& rom_path,
 
     // Try XCI
     if (ext == ".xci") {
-        auto xci = std::make_shared<FileSys::XCI>(file);
+        auto xci = std::make_shared<FileSys::XCI>(file, 0, program_index);
         if (xci->GetStatus() == Loader::ResultStatus::Success) {
             auto secure_nsp = xci->GetSecurePartitionNSP();
             if (secure_nsp) {
@@ -2756,7 +2852,8 @@ static bool HasUnpairedStandaloneNcaUpdate(const FileSys::VirtualFile& base_romf
 
 static FileSys::VirtualFile ExtractRomFsFromRom(const std::string& rom_path,
                                                 Core::System& system,
-                                                const FileSys::VirtualDir& effective_exefs) {
+                                                const FileSys::VirtualDir& effective_exefs,
+                                                std::size_t program_index) {
     // RealVfsFile holds a raw RealVfsFilesystem& (not a shared_ptr), so a
     // locally-scoped vfs would dangle once files it opened outlive this
     // function - keep one filesystem instance alive for the process.
@@ -2776,8 +2873,8 @@ static FileSys::VirtualFile ExtractRomFsFromRom(const std::string& rom_path,
             return nullptr;
         }
         if (resolved_romfs == base_romfs) {
-            const QString base_hash = HashExeFsFiles(base_exefs, {});
-            const QString effective_hash = HashExeFsFiles(effective_exefs, {});
+            const QString base_hash = HashExeFsFiles(base_exefs, {}, true);
+            const QString effective_hash = HashExeFsFiles(effective_exefs, {}, true);
             if (base_hash.isEmpty() || effective_hash.isEmpty() || base_hash != effective_hash) {
                 LOG_ERROR(Frontend,
                           "Effective ExeFS differs from base but RomFS fell back to base; "
@@ -2817,11 +2914,11 @@ static FileSys::VirtualFile ExtractRomFsFromRom(const std::string& rom_path,
     };
 
     if (ext == ".nsp") {
-        auto nsp = std::make_shared<FileSys::NSP>(file);
+        auto nsp = std::make_shared<FileSys::NSP>(file, 0, program_index);
         if (auto r = romfs_from_nsp(nsp)) return r;
     }
     if (ext == ".xci") {
-        auto xci = std::make_shared<FileSys::XCI>(file);
+        auto xci = std::make_shared<FileSys::XCI>(file, 0, program_index);
         if (xci->GetStatus() == Loader::ResultStatus::Success) {
             auto sec = xci->GetSecurePartitionNSP();
             if (sec) if (auto r = romfs_from_nsp(sec)) return r;
@@ -3274,14 +3371,16 @@ static std::optional<Core::RecompGaps::GapData> LoadRecordedCoverage(quint64 pro
 
 QStringList GameExportDialog::SelectedModuleBuildIds() {
     const QString rom_path = rom_path_edit->text();
-    if (rom_path == coverage_build_ids_path) {
+    const std::size_t program_index = SelectedProgramIndex();
+    if (rom_path == coverage_build_ids_path && program_index == coverage_build_ids_program) {
         return coverage_build_ids;
     }
     coverage_build_ids_path = rom_path;
+    coverage_build_ids_program = program_index;
     coverage_build_ids.clear();
     FileSys::VirtualDir exefs;
     if (QFileInfo(rom_path).isFile()) {
-        exefs = ExtractExeFsFromRom(rom_path.toStdString(), system_);
+        exefs = ExtractExeFsFromRom(rom_path.toStdString(), system_, program_index);
     }
     if (!exefs) {
         return coverage_build_ids;
@@ -3494,7 +3593,8 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
     const QString rom_path = rom_path_edit->text();
     const bool packaged_rom = QFileInfo(rom_path).isFile();
     const auto source_exefs = packaged_rom
-                                  ? ExtractExeFsFromRom(rom_path.toStdString(), system_)
+                                  ? ExtractExeFsFromRom(rom_path.toStdString(), system_,
+                                                        SelectedProgramIndex())
                                   : FileSys::VirtualDir{};
     if (packaged_rom && !source_exefs) {
         LOG_ERROR(Frontend, "Could not resolve the effective ExeFS for AOT export");
@@ -3506,7 +3606,8 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
         return {};
     }
     const FileSys::PatchManager patch_manager{
-        FileSys::GetBaseTitleID(SelectedProgramId()), system_.GetFileSystemController(),
+        FileSys::GetBaseTitleIDWithProgramIndex(SelectedProgramId(), SelectedProgramIndex()),
+        system_.GetFileSystemController(),
         system_.GetContentProvider()};
     std::vector<FileSys::VirtualFile> patch_modules;
     if (source_exefs) {
@@ -3894,6 +3995,18 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
                         .arg(module_results.size()));
         lifted_code_bytes += mod.text_bytes.size();
         const QString mod_dir = recomp_root + QDir::separator() + mod.name;
+        // A failed export can leave the raw NSO at exefs/<module>. Move it
+        // aside before creating the generated module directory, otherwise
+        // CMake reports that the source path is a file.
+        if (QFileInfo(mod_dir).isFile()) {
+            const QString raw_path = nso_raw_dir + QDir::separator() + mod.name;
+            QFile::remove(raw_path);
+            if (!QFile::rename(mod_dir, raw_path)) {
+                LOG_ERROR(Frontend, "Could not move raw NSO out of module path {}",
+                          mod_dir.toStdString());
+                return {};
+            }
+        }
         QDir().mkpath(mod_dir);
         if (fallback_enabled && RequestedJitModules().contains(mod.name)) {
             QFile stub(mod_dir + QDir::separator() + QStringLiteral("CMakeLists.txt"));
@@ -3961,7 +4074,8 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
                 mod.rodata_bytes.empty() ? nullptr : mod.rodata_bytes.data(),
                 mod.rodata_bytes.size(),
                 mod.data_bytes.empty() ? nullptr : mod.data_bytes.data(), mod.data_bytes.size(),
-                mod.entry_vaddr, game_name.toStdString(), &exported_roots);
+                mod.entry_vaddr, game_name.toStdString(), &exported_roots,
+                suyu::recomp::DefaultUnitSourceLimit, {}, &mod.build_id);
             emit_ok = true;
 
             // Report coverage, not just volume. Block and instruction counts say
@@ -3969,13 +4083,13 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
             // actually understood. A high unhandled fraction means the AOT image
             // is mostly a shim that bounces straight back into the JIT - and a
             // fraction near 100% means the input was not the ISA we think it is.
-            const double unhandled_pct = stats.KnownUnhandledFraction() * 100.0;
+            const double unhandled_pct = stats.UnhandledFraction() * 100.0;
             LOG_INFO(Frontend,
                      "AOT coverage [{}]: {} blocks, {} instructions emitted, {} unhandled "
                      "({:.2f}%), {} distinct opcode signatures",
-                     mod.name.toStdString(), stats.blocks, stats.visited_instructions, stats.known_unhandled_instructions,
-                     unhandled_pct, stats.known_unhandled_by_signature.size());
-            for (const auto& [group, count] : stats.known_unhandled_by_op0) {
+                     mod.name.toStdString(), stats.blocks, stats.emitted, stats.unhandled,
+                     unhandled_pct, stats.unhandled_by_signature.size());
+            for (const auto& [group, count] : stats.unhandled_by_group) {
                 LOG_INFO(Frontend, "AOT coverage [{}]:   unhandled {}: {}",
                          mod.name.toStdString(), suyu::recomp::EncodingGroupName(group), count);
             }
@@ -5181,7 +5295,7 @@ static QString AotCacheDirFor(const QString& package_root,
 // The game file (or extracted folder) an export starts. Written as the launcher reads
 // it: the home folder as %USERPROFILE% (%HOME% elsewhere), so a package names no account.
 static bool WriteGameSourceRecord(const QString& package_root, const QString& rom_path,
-                                  u64 program_id, QString* error) {
+                                  u64 program_id, std::size_t program_index, QString* error) {
     const QString config_dir = package_root + QStringLiteral("/user/config");
     if (!QDir().mkpath(config_dir)) {
         *error = QStringLiteral("cannot create the package config folder");
@@ -5206,6 +5320,11 @@ static bool WriteGameSourceRecord(const QString& package_root, const QString& ro
     text += "title_id=" +
             QStringLiteral("%1").arg(program_id, 16, 16, QLatin1Char('0')).toUpper().toUtf8() +
             "\n";
+    // Only a later program of a multi-program file is named; the first is the default.
+    if (program_index != 0) {
+        text += "program_index=" + QByteArray::number(static_cast<qulonglong>(program_index)) +
+                "\n";
+    }
     if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size() || !file.commit()) {
         *error = QStringLiteral("cannot record the game file in the package");
         return false;
@@ -5216,11 +5335,12 @@ static bool WriteGameSourceRecord(const QString& package_root, const QString& ro
 // An exported game loads the update suyu has installed, or one bundled in the game file.
 // An update used from anywhere else (an SD card folder, a game-list folder) would not be
 // there when the package starts, so the export asks for it to be installed first.
-static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id) {
+static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id,
+                                             std::size_t program_index) {
     if (program_id == 0) {
         return {};
     }
-    const FileSys::PatchManager pm{FileSys::GetBaseTitleID(program_id),
+    const FileSys::PatchManager pm{FileSys::GetBaseTitleIDWithProgramIndex(program_id, program_index),
                                    system.GetFileSystemController(), system.GetContentProvider()};
     const auto update = pm.GetExeFSUpdate();
     if (!update || !update->slot || *update->slot == FileSys::ContentProviderUnionSlot::UserNAND ||
@@ -5286,14 +5406,18 @@ bool GameExportDialog::PackageNativeExport(const QString& rom_path, const QStrin
         // effective code and data must read and pair up (base, update, versions), or the
         // export stops. Nothing read here is written into the package.
         if (!QFileInfo(rom_path).isDir()) {
-            const auto exefs_vdir = ExtractExeFsFromRom(rom_path.toStdString(), system_);
-            if (!exefs_vdir || !ExtractRomFsFromRom(rom_path.toStdString(), system_, exefs_vdir)) {
+            const std::size_t program_index = SelectedProgramIndex();
+            const auto exefs_vdir =
+                ExtractExeFsFromRom(rom_path.toStdString(), system_, program_index);
+            if (!exefs_vdir ||
+                !ExtractRomFsFromRom(rom_path.toStdString(), system_, exefs_vdir, program_index)) {
                 return fail(QStringLiteral("the game's code and data could not be read as a "
                                            "matching pair with the installed keys and update"));
             }
         }
         QString source_error;
-        if (!WriteGameSourceRecord(pkg_dir, rom_path, program_id, &source_error)) {
+        if (!WriteGameSourceRecord(pkg_dir, rom_path, program_id, SelectedProgramIndex(),
+                                  &source_error)) {
             return fail(source_error);
         }
 
@@ -5841,13 +5965,14 @@ private:
 /// OnExport) depends on the game already being in the scanned library.
 /// Mirrors GameLibraryWorker::GetGameIcon (src/suyu/game_library.cpp).
 static bool ReadIconAndTitleFromRom(Core::System& system, const QString& rom_path,
-                                    QPixmap& out_icon, QString& out_title) {
+                                    std::size_t program_index, QPixmap& out_icon,
+                                    QString& out_title) {
     static const auto vfs = std::make_shared<FileSys::RealVfsFilesystem>();
     auto file = vfs->OpenFile(rom_path.toStdString(), FileSys::OpenMode::Read);
     if (!file) {
         return false;
     }
-    auto loader = Loader::GetLoader(system, file);
+    auto loader = Loader::GetLoader(system, file, 0, program_index);
     if (!loader) {
         return false;
     }
@@ -6080,6 +6205,11 @@ void GameExportDialog::OnExport() {
         return;
     }
     const ExportRunGuard run_guard{export_in_progress};
+    // The export reads the chosen program throughout, so it cannot change until the run ends.
+    program_combo->setEnabled(false);
+    SCOPE_EXIT {
+        program_combo->setEnabled(true);
+    };
 
     const QString rom_path = rom_path_edit->text();
     const QString output_dir = output_path_edit->text();
@@ -6253,8 +6383,10 @@ void GameExportDialog::OnExport() {
     // The unsanitized title: what the library's own Steam shortcut for this game is called.
     QString game_title = game_name;
     bool matched_library_entry = false;
+    // The library lists a multi-program file under its first program's name and icon.
+    const std::size_t program_index = SelectedProgramIndex();
     for (const auto& entry : library_entries_) {
-        if (QFileInfo(entry.path) == rom_info) {
+        if (program_index == 0 && QFileInfo(entry.path) == rom_info) {
             matched_library_entry = true;
             if (!entry.title.trimmed().isEmpty()) {
                 game_name = entry.title.trimmed();
@@ -6283,8 +6415,8 @@ void GameExportDialog::OnExport() {
     if (!matched_library_entry || game_icon_.isNull()) {
         QPixmap rom_icon;
         QString rom_title;
-        if (ReadIconAndTitleFromRom(system_, rom_path, rom_icon, rom_title)) {
-            if (!rom_icon.isNull() && game_icon_.isNull()) {
+        if (ReadIconAndTitleFromRom(system_, rom_path, program_index, rom_icon, rom_title)) {
+            if (!rom_icon.isNull() && (game_icon_.isNull() || program_index != 0)) {
                 SetGameIcon(rom_icon);
             }
             if (!matched_library_entry && !rom_title.trimmed().isEmpty()) {
@@ -6293,6 +6425,11 @@ void GameExportDialog::OnExport() {
                 game_name.replace(kIllegal, QStringLiteral("_"));
             }
         }
+    }
+
+    // Programs of one file may share a name; their packages must not.
+    if (program_index != 0) {
+        game_name += QStringLiteral(" (program %1)").arg(program_index);
     }
 
     const QString export_name =
@@ -6459,7 +6596,8 @@ void GameExportDialog::OnExport() {
 
     // The package will load this game's update from suyu's installed content or from the
     // game file itself; anything else would be missing when it starts.
-    if (const QString reason = UpdateOutsideInstalledContent(system_, export_program_id);
+    if (const QString reason = UpdateOutsideInstalledContent(system_, export_program_id,
+                                                               program_index);
         !reason.isEmpty() && !QFileInfo(rom_path).isDir()) {
         finish_failed(tr("Export stopped: %1").arg(reason));
         return;
@@ -6664,6 +6802,16 @@ void GameExportDialog::OnExport() {
     expect.package_name = export_name.toStdString();
     expect.title_id_hex =
         QStringLiteral("%1").arg(export_program_id, 16, 16, QLatin1Char('0')).toUpper().toStdString();
+    // The same test CopyPortableSupportData makes: a later program exported from its own NCA
+    // has index 0.
+    if (const u64 application_id = FileSys::GetBaseTitleID(export_program_id);
+        application_id != export_program_id) {
+        expect.application_id_hex =
+            QStringLiteral("%1")
+                .arg(application_id, 16, 16, QLatin1Char('0'))
+                .toUpper()
+                .toStdString();
+    }
     expect.allow_aot_cache =
         uses_aot && (platform != TargetPlatform::Windows || !WantsCompiledOutput());
     for (const char* dll : kExportRuntimeDlls) {

@@ -776,14 +776,14 @@ void PrintGenerationResult(const Options& options, const suyu::recomp::Recompile
     std::cout << "Generated " << stats.blocks << " blocks from " << stats.instructions
               << " AArch64 instructions (" << stats.translated_terminators
               << " translated terminators).\n";
-    if (stats.visited_instructions == 0) {
+    if (stats.emitted == 0) {
         std::cout << "Known static decoder coverage: N/A (no emitted text words).\n";
     } else {
         std::cout << "Known static decoder coverage (emitted text words): "
-                  << stats.KnownTranslatedInstructions() << '/' << stats.visited_instructions
+                  << stats.TranslatedInstructions() << '/' << stats.emitted
                   << " instructions (" << std::fixed << std::setprecision(2)
-                  << stats.KnownTranslatedFraction() * 100.0 << "% translated, "
-                  << stats.KnownUnhandledFraction() * 100.0 << "% explicit fallback).\n"
+                  << stats.TranslatedFraction() * 100.0 << "% translated, "
+                  << stats.UnhandledFraction() * 100.0 << "% explicit fallback).\n"
                   << std::defaultfloat;
     }
     std::cout << "Coverage report: "
@@ -1326,6 +1326,7 @@ int EmitNso(const Options& options) {
             rodata.empty() ? nullptr : rodata.data(), rodata.size(),
             data.empty() ? nullptr : data.data(), data.size(), entry, options.title,
             dynamic_roots->empty() ? nullptr : &*dynamic_roots,
+            suyu::recomp::DefaultUnitSourceLimit,
             suyu::recomp::RecompileImageLayout{info.segments[1].memory_offset,
                                                info.segments[2].memory_offset, info.bss_size},
             &info.build_id, &mapped_text_identity->sha256,

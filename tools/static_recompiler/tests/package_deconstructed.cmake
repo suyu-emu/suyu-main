@@ -127,7 +127,7 @@ foreach(pair
         "format;suyu-deconstructed-recomp-package"
         "format_version;1"
         "local_only;ON"
-        "static_module_abi;2"
+        "static_module_abi;4"
         "program.program_id;0100000000010000"
         "program.exefs_path;exefs"
         "program.romfs.layout;directory"
@@ -175,10 +175,13 @@ endforeach()
 file(READ "${work_dir}/aot/recomp_registration.c" registration_source)
 foreach(expected_registration_text
         "recomp_image_lookup_main"
-        "recomp_image_build_id_main"
-        "recomp_image_text_sha256_main"
-        "recomp_image_text_size_main"
-        "suyu_recomp_static_modules_v2")
+        "recomp_image_run_slice_main"
+        "recomp_image_abi_main"
+        "recomp_image_guard_v2_main"
+        "\"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\""
+        "suyu_recomp_static_build_ids_v1"
+        "suyu_recomp_static_guard_v2"
+        "suyu_recomp_static_modules_v4")
     string(FIND "${registration_source}" "${expected_registration_text}" registration_position)
     if(registration_position EQUAL -1)
         message(FATAL_ERROR

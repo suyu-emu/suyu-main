@@ -90,6 +90,8 @@ public:
         QString fail_at;
         /// Package type: -1 leaves the dialog's choice, 0 = uses the game file, 1 = portable.
         int package = -1;
+        /// Program of a multi-program file, by index: -1 leaves the dialog's choice.
+        int program_index = -1;
     };
     void SetTestExportOptions(const TestExportOptions& options);
     /// True when the last test export stopped because its destination already existed.
@@ -185,6 +187,9 @@ private:
     };
     /// Title ID of the selected ROM: the library's when known, else read from the file.
     quint64 SelectedProgramId() const;
+    /// Which program of the selected NSP or XCI is exported: its position among the container's
+    /// programs, 0 for the first (and for every file that holds a single program).
+    std::size_t SelectedProgramIndex() const;
     /// @p version gets a used update's display version ("4.0.0") and @p title_version its
     /// numeric title version, as the game will be told them. @p source says where it is read
     /// from: the install location (with the file for NAND), or the game file itself.
@@ -192,6 +197,9 @@ private:
                                    quint32* title_version = nullptr) const;
     /// Refresh the Update row after the ROM changes or an update is installed.
     void RefreshUpdateStatus();
+    /// Lists the programs of a multi-program NSP or XCI in the program picker, which stays
+    /// hidden for any other file. Only acts when the ROM path changed.
+    void RefreshProgramList();
     /// Refresh the Keys, Firmware and Game file rows and what the package type combo offers.
     void RefreshPackageStatus();
     /// Whether a portable package can be made for the current selection; when it cannot,
@@ -257,6 +265,10 @@ private:
                              TargetPlatform platform, RecompileBackend backend);
 
     QLineEdit* rom_path_edit{};
+    /// Picks one program of a multi-program container; hidden when there is only one.
+    QWidget* program_row{};
+    QComboBox* program_combo{};
+    QString program_list_path;
     QLineEdit* output_path_edit{};
     QComboBox* platform_combo{};
     QComboBox* backend_combo{};
@@ -316,12 +328,14 @@ private:
     QPushButton* export_coverage_button{};
     QStringList coverage_build_ids;
     QString coverage_build_ids_path;
+    std::size_t coverage_build_ids_program{};
     quint64 rom_program_id{};
     /// ROM path rom_program_id belongs to; a hand-typed different path invalidates it.
     QString rom_program_id_path;
     /// Title ID parsed from a ROM file, and the path it belongs to (SelectedProgramId's cache).
     mutable quint64 cached_program_id{};
     mutable QString cached_program_id_path;
+    mutable std::size_t cached_program_id_index{};
     QVector<LibraryEntry> library_entries_;
     Core::System& system_;
     QPixmap game_icon_;

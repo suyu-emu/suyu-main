@@ -190,7 +190,7 @@ class Run:
 
     # ---- launcher ----
 
-    def launch(self, package, exe_name, keys=True, timeout=90, keys_text=None, env=None):
+    def launch(self, package, exe_name, keys=True, timeout=90, keys_text=None, env=None, args=()):
         keys_dir = self.work / 'appdata' / 'suyu' / 'keys'
         keys_file = keys_dir / 'prod.keys'
         if keys:
@@ -201,7 +201,7 @@ class Run:
         log_dir = package / 'user' / 'log'
         shutil.rmtree(log_dir, ignore_errors=True)
         try:
-            result = subprocess.run([str(package / exe_name)], env=dict(self.env, **(env or {})),
+            result = subprocess.run([str(package / exe_name), *args], env=dict(self.env, **(env or {})),
                                     cwd=str(package),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     timeout=timeout, text=True, errors='replace')
@@ -617,12 +617,141 @@ class Run:
                     loaded[0] if loaded else 'exit=%s' % code)
         shutil.rmtree(package / 'user' / 'nand' / 'system')
 
+    def collection_scenarios(self):
+        """A file with two programs: each can be exported, and the package starts its own."""
+        rom = self.work / 'Collection.nsp'
+        programs = make_fixture.write_multi_program_nsp(rom)['programs']
+        keys = PLACEHOLDER_KEYS + KEY_AREA_PLACEHOLDER
+        # What a recompiled export lifts: each program's source names its own module.
+        for index, program in enumerate(programs):
+            name = 'collection: program %d (hybrid source)' % index
+            output = self.work / ('collection-source-%d' % index)
+            status = self.export('hybrid', 'source', rom=rom, output=output, program_index=index)
+            found = {p['build_id'] for p in programs for f in output.rglob('aot_manifest.json')
+                     if p['build_id'] in f.read_text(errors='replace').lower()}
+            self.record(name + ': lifts that program', status.get('success') and
+                        found == {program['build_id']}, status.get('status', ''))
+        for backend in ['dynarmic']:
+            for index, program in enumerate(programs):
+                name = 'collection: program %d (%s)' % (index, backend)
+                # One folder for both: their packages must not collide.
+                output = self.work / ('collection-' + backend)
+                before = set(output.iterdir()) if output.exists() else set()
+                status = self.export(backend, 'build', rom=rom, output=output,
+                                     program_index=index)
+                self.record(name + ' exports', status.get('success'), status.get('status', ''))
+                packages = [p for p in output.iterdir() if p.is_dir() and p not in before
+                            ] if output.exists() else []
+                if not status.get('success') or len(packages) != 1:
+                    continue
+                package = packages[0]
+                self.record(name + ': named after its program',
+                            package.name.startswith('Synthetic Program %d' % index), package.name)
+                manifest = json.loads((package / 'export-package.json').read_text())
+                self.record(name + ': title ID', manifest.get('title_id') ==
+                            '%016X' % program['title_id'], str(manifest.get('title_id')))
+                record = (package / 'user/config/game-source.ini').read_text()
+                self.record(name + ': records its program', ('program_index=1' in record) ==
+                            (index == 1) and 'title_id=%016X' % program['title_id'] in record)
+                exe = next(p.name for p in package.glob('*.exe'))
+                code, output_text, log = self.launch(package, exe, keys_text=keys)
+                other = programs[1 - index]['marker']
+                self.record(name + ': starts that program', program['marker'] in log and
+                            other not in log, 'exit=%s' % code)
+        if not self.args.skip_aot:
+            self.patched_program_scenario(rom, programs[1], keys)
+            self.patched_portable_scenario(rom, programs[0])
+
+    def patched_program_scenario(self, rom, program, keys):
+        """The second program, recompiled with a mod filed under its own title ID and with its
+        saves: the package must accept that mod at start, and hold both IDs' saves."""
+        name = 'collection: patched program 1 (hybrid)'
+        suyu = self.work / 'appdata' / 'suyu'
+        own = '%016X' % program['title_id']
+        application = '%016X' % (program['title_id'] - 1)
+        mod = suyu / 'load' / own / 'Synthetic patch' / 'exefs'
+        mod.mkdir(parents=True)
+        patched = program['marker'].replace('PROGRAM', 'PATCHED')
+        (mod / (program['build_id'].rstrip('0').upper() + '.ips')).write_bytes(
+            make_fixture.make_marker_ips(program['marker'], patched))
+        user = suyu / 'nand' / 'user' / 'save' / ('0' * 16) / ('1'.zfill(32))
+        for title in (own, application):
+            (user / title).mkdir(parents=True)
+            (user / title / 'save.bin').write_text(title)
+        output = self.work / 'collection-patched'
+        status = self.export('hybrid', 'build', rom=rom, output=output, program_index=1,
+                             include_save=True)
+        self.record(name + ' exports', status.get('success'), status.get('status', ''))
+        packages = [p for p in output.iterdir() if p.is_dir()] if output.exists() else []
+        if status.get('success') and len(packages) == 1:
+            package = packages[0]
+            saves = {p.parent.name for p in (package / 'user' / 'nand').rglob('save.bin')}
+            self.record(name + ": holds the program's and the application's saves",
+                        saves == {own, application}, ', '.join(sorted(saves)))
+            exe = next(p.name for p in package.glob('*.exe'))
+            code, output_text, log = self.launch(package, exe, keys_text=keys, timeout=120)
+            self.record(name + ': starts with its patch', patched in log, 'exit=%s' % code)
+            self.record(name + ': runs recompiled code', 'covered=true' in log and
+                        'falling back to JIT' not in log)
+        shutil.rmtree(suyu / 'load' / own)
+
+    def patched_portable_scenario(self, rom, program):
+        """A recompiled portable package with a mod: it has no record of a game file, so the
+        launcher must learn from the seal which title's mods to check."""
+        name = 'collection: patched portable (hybrid)'
+        load = self.work / 'appdata' / 'suyu' / 'load' / ('%016X' % program['title_id'])
+        mod = load / 'Synthetic patch' / 'exefs'
+        mod.mkdir(parents=True)
+        patched = program['marker'].replace('PROGRAM', 'PATCHED')
+        (mod / (program['build_id'].upper() + '.ips')).write_bytes(
+            make_fixture.make_marker_ips(program['marker'], patched))
+        status = self.export('hybrid', 'build', rom=rom, output=self.work / 'portable-patched',
+                             package='portable', program_index=0)
+        self.record(name + ' exports', status.get('success'), status.get('status', ''))
+        if status.get('success'):
+            package = Path(status['output_path'])
+            # A launcher that finds no baked mod to check would not show that the check works.
+            manifest = json.loads((package / 'aot_manifest.json').read_text())
+            self.record(name + ': records its mod', bool(manifest.get('baked_patches')))
+            code, output, log = self.launch(
+                package, package.name + '.exe',
+                keys_text=keys_with_seed(SEED_A) + KEY_AREA_PLACEHOLDER, timeout=120)
+            self.record(name + ': starts with its patch', patched in log, 'exit=%s' % code)
+            self.record(name + ': runs recompiled code', 'covered=true' in log and
+                        'falling back to JIT' not in log)
+        shutil.rmtree(load)
+
+    def decrypted_package_scenario(self, package, exe):
+        """The layout tools/static_recompiler/package_deconstructed.ps1 writes: a static host
+        beside decrypted files, with no exporter metadata, started with no keys installed."""
+        target = self.work / 'decrypted-package'
+        target.mkdir()
+        for item in package.iterdir():
+            if item.suffix.lower() in ('.exe', '.dll'):
+                shutil.copy2(item, target)
+        shutil.copytree(self.fixture, target / 'exefs')
+        (target / 'recomp_package.json').write_text('{}')
+        code, output, log = self.launch(target, exe, keys=False, timeout=120,
+                                        args=['--game', str(target / 'exefs' / 'main')])
+        self.record('decrypted package: starts without keys or exporter metadata',
+                    self.fixture_info['marker'] in log, 'exit=%s' % code)
+        self.record('decrypted package: runs recompiled code', 'covered=true' in log)
+        # An exporter package must not pass as one.
+        (target / 'export-package.json').write_text('{}')
+        code, output, log = self.launch(target, exe, keys=False, timeout=120,
+                                        args=['--game', str(target / 'exefs' / 'main')])
+        self.record('decrypted package: exporter packages keep their checks', code == 2,
+                    'exit=%s' % code)
+
     def scenarios(self):
         a = self.args
         jit_name = 'SynthFixture - Dynarmic JIT'
         jit = self.out / jit_name
 
         self.ticket_scenarios()
+        self.collection_scenarios()
+        if a.only_collection:
+            return
 
         # JIT baseline package.
         status = self.export('dynarmic', 'build')
@@ -763,6 +892,8 @@ class Run:
             # A run that only reached the JIT fallback would not show that the image works.
             self.record('launcher: recompiled code runs (%s)' % backend,
                         'covered=true' in log and 'falling back to JIT' not in log)
+            if backend == 'static':
+                self.decrypted_package_scenario(package, name + '.exe')
             moved = self.work / 'moved' / ('Relocated ' + backend)
             shutil.move(str(package), str(moved))
             code, output, log = self.launch(moved, name + '.exe', keys=True, timeout=120)
@@ -776,6 +907,8 @@ def main():
     parser.add_argument('--work', required=True, help='new, short work folder')
     parser.add_argument('--port', type=int, default=9761)
     parser.add_argument('--skip-aot', action='store_true', help='JIT and policy scenarios only')
+    parser.add_argument('--only-collection', action='store_true',
+                        help='stop after the ticket and multi-program scenarios')
     if os.name != 'nt':
         print('SKIP: the exporter integration test drives a Windows build')
         return 0
