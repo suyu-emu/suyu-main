@@ -121,6 +121,47 @@ void CheckCoverageReport() {
     Check(!error, "static coverage test output can be removed");
 }
 
+// The desktop export turns the standalone runner off. Its images must still say which NSO they
+// were built from, or the host has only a module name to bind them by.
+void CheckHostedBuildId() {
+    const auto output_dir = std::filesystem::temp_directory_path() /
+                            ("suyu_hosted_build_id_" +
+                             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    constexpr std::array<std::uint32_t, 1> text{0xD65F03C0}; // RET
+    std::array<suyu::recomp::u8, 0x20> build_id{};
+    build_id[0] = 0xAB;
+    build_id[0x1F] = 0xCD;
+    suyu::recomp::g_emit_standalone_runner = false;
+    try {
+        suyu::recomp::EmitProject(
+            "main", reinterpret_cast<const suyu::recomp::u8*>(text.data()), sizeof(text), 0,
+            output_dir.string(), true, nullptr, 0, nullptr, 0, 0, {}, nullptr,
+            suyu::recomp::DefaultUnitSourceLimit, {}, &build_id);
+        const auto read = [&output_dir](const char* name) {
+            std::ifstream file{output_dir / name};
+            return std::string{std::istreambuf_iterator<char>{file}, {}};
+        };
+        const std::string source = read("recomp_export.c");
+        const auto table = source.find("g_recomp_image_build_id[32] = {");
+        Check(table != std::string::npos, "hosted image carries a build ID");
+        const std::string bytes =
+            table == std::string::npos ? std::string{} : source.substr(table, source.find("};", table) - table);
+        Check(bytes.find("0xab") != std::string::npos && bytes.find("0xcd") != std::string::npos,
+              "hosted image carries the NSO's own build ID");
+        Check(source.find("RECOMP_API const uint8_t* recomp_image_build_id(void){") !=
+                  std::string::npos,
+              "hosted image exports its build ID");
+        Check(read("CMakeLists.txt").find("recomp_image_build_id=recomp_image_build_id_main") !=
+                  std::string::npos,
+              "statically linked images keep separate build ID symbols");
+    } catch (const std::exception& exception) {
+        Check(false, exception.what());
+    }
+    suyu::recomp::g_emit_standalone_runner = true;
+    std::error_code error;
+    std::filesystem::remove_all(output_dir, error);
+}
+
 } // namespace
 
 int main() {
@@ -149,6 +190,7 @@ int main() {
     CheckUnhandled(0xF8801520, "unallocated PRFUM writeback remains a fallback");
     CheckDiscardedLoad(0x88DFFD9F, "(void)recomp_load32", "LDAR WZR keeps its access");
     CheckCoverageReport();
+    CheckHostedBuildId();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

@@ -6106,7 +6106,9 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
        << " recomp_image_run_slice=recomp_image_run_slice_" << mod
        << " recomp_image_set_base=recomp_image_set_base_" << mod
        << " recomp_image_entry=recomp_image_entry_" << mod;
-    if (g_emit_standalone_runner) {
+    // A hosted image needs its identity too: the host binds it by build ID.
+    const bool emit_identity = g_emit_standalone_runner || build_id != nullptr;
+    if (emit_identity) {
         cm << " recomp_image_build_id=recomp_image_build_id_" << mod
            << " recomp_image_text_sha256=recomp_image_text_sha256_" << mod
            << " recomp_image_text_size=recomp_image_text_size_" << mod;
@@ -6201,8 +6203,8 @@ inline RecompileStats EmitProject(const std::string& mod, const u8* text, size_t
            << (g_emit_fpx_shadow ? " | 0x200u; /* the shadow instrumentation build */\n" : ";\n")
            << "}\n";
     }
-    if (g_emit_standalone_runner) {
-        // What the standalone tool knows about the NSO, for whoever links this image.
+    if (emit_identity) {
+        // What the exporter knows about the NSO, for whoever loads this image.
         ex << "RECOMP_API const uint8_t* recomp_image_build_id(void);\n"
               "RECOMP_API const uint8_t* recomp_image_text_sha256(void);\n"
               "RECOMP_API uint64_t recomp_image_text_size(void);\n\n";
