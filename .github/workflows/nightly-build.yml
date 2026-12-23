@@ -349,7 +349,12 @@ jobs:
             -DSUYU_BUILD_LIBRETRO_CORE=ON "${extra[@]}"
       - name: Build
         shell: bash
-        run: cmake --build build --target suyu_libretro
+        run: |
+          if [ '${{ matrix.platform }}' = windows ]; then
+            # libusb's bootstrap needs autoreconf, make and sh from MSYS2
+            export PATH="/c/msys64/mingw64/bin:/c/msys64/usr/bin:$PATH"
+          fi
+          cmake --build build --target suyu_libretro
       - name: Collect
         shell: bash
         run: |

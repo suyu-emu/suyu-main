@@ -12,87 +12,6 @@ defaults:
   run:
     shell: bash
 jobs:
-  linux:
-    name: Linux (${{ matrix.variant }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: x86_64
-            os: ubuntu-24.04
-            archive: suyu-nightly-linux-x86_64.tar.gz
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          submodules: recursive
-          fetch-depth: 0
-      - name: Install submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none \
-              -c submodule."externals/nxapi".update=none \
-              -c submodule."externals/nx-optimizer".update=none \
-              submodule update --init --recursive --depth=1
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config ninja-build nasm autoconf glslang-tools \
-            libboost-dev libboost-regex-dev libboost-filesystem-dev \
-            libboost-context-dev \
-            libunwind-dev libusb-1.0-0-dev libssl-dev libfuse3-dev zlib1g-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libswscale-dev libswresample-dev \
-            libzstd-dev liblz4-dev libgl1-mesa-dev \
-            libasound2-dev libpulse-dev \
-            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
-            libxcursor-dev libxi-dev libxfixes-dev libxkbcommon-dev \
-            libxss-dev libxtst-dev \
-            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
-            libegl-dev libdrm-dev libgbm-dev libvulkan-dev \
-            qt6-base-dev qt6-base-private-dev qt6-multimedia-dev qt6-tools-dev \
-            qt6-svg-dev qt6-webengine-dev qt6-charts-dev
-      - name: Install frozen headers for Qt moc
-        run: |
-          mkdir -p .cache/cpm/frozen/61dce5ae18
-          curl -fsSL "https://github.com/serge-sans-paille/frozen/archive/61dce5ae18.tar.gz" \
-            | tar xz --strip-components=1 -C .cache/cpm/frozen/61dce5ae18
-          sudo mkdir -p /usr/local/include/frozen
-          sudo cp -r .cache/cpm/frozen/61dce5ae18/include/frozen/. /usr/local/include/frozen/
-      - name: Install CMake 3.31
-        run: |
-          V=3.31.6
-          curl -fsSL -o /tmp/cmake.tar.gz \
-            "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-$(uname -m).tar.gz"
-          sudo mkdir -p /opt/cmake
-          sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
-          echo /opt/cmake/bin >> "$GITHUB_PATH"
-      - name: Configure
-        run: |
-          cmake --version
-          cmake -B build -GNinja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-            -DENABLE_WEB_SERVICE=OFF \
-            -DYUZU_TESTS=OFF \
-            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
-            -Dfmt_FORCE_BUNDLED=ON
-      - name: Build
-        run: cmake --build build --target suyu suyu-cmd --parallel 2
-      - name: Package
-        run: |
-          mkdir -p _pkg
-          cp -a build/bin/. _pkg/
-          python3 tools/package_policy/third_party_notices.py --package-dir _pkg
-          tar -czf '${{ matrix.archive }}' -C _pkg .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nightly-linux-${{ matrix.variant }}
-          path: ${{ matrix.archive }}
-          if-no-files-found: error
-
   libretro:
     name: libretro core (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
@@ -102,8 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            os: ubuntu-24.04
           - platform: windows
             os: windows-latest
     steps:
@@ -190,75 +107,23 @@ jobs:
             -DSUYU_BUILD_LIBRETRO_CORE=ON "${extra[@]}"
       - name: Build
         shell: bash
-        run: cmake --build build --target suyu_libretro
+        run: |
+          if [ '${{ matrix.platform }}' = windows ]; then
+            # libusb's bootstrap needs autoreconf, make and sh from MSYS2
+            export PATH="/c/msys64/mingw64/bin:/c/msys64/usr/bin:$PATH"
+          fi
+          cmake --build build --target suyu_libretro -- -k 0
       - name: Collect
         shell: bash
         run: |
           mkdir -p _pkg
           find build -type f \( -name 'suyu_libretro.so' -o -name 'suyu_libretro.dll' -o -name 'suyu_libretro.dylib' \) -exec cp {} _pkg/ \;
+      - name: Show DLL imports
+        shell: bash
+        run: objdump -p _pkg/suyu_libretro.dll | grep "DLL Name"
       - uses: actions/upload-artifact@v4
         with:
           name: nightly-libretro-${{ matrix.platform }}
           path: _pkg/*
-          if-no-files-found: warn
-
-  freebsd:
-    name: FreeBSD
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    continue-on-error: false
-    steps:
-      - name: Refresh apt index for VM dependencies
-        run: sudo apt-get update
-      - uses: actions/checkout@v4
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none \
-              -c submodule."externals/nxapi".update=none \
-              -c submodule."externals/nx-optimizer".update=none \
-              submodule update --init --recursive --depth=1
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: |
-            pkg install -y cmake ninja qt6-base qt6-multimedia qt6-charts openssl pulseaudio \
-              vulkan-headers pkgconf libX11 libXext libXrandr libXScrnSaver \
-              libXcursor libXi libXfixes libXinerama libXrender libXtst \
-              wayland wayland-protocols libdecor mesa-libs evdev-proto \
-              glslang ffmpeg boost-all
-          run: |
-            # Repair a known-corrupted forwarding header (no machine-specific paths).
-            f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-            if [ -f "$f" ] && ! grep -q 'boost/variant/variant.hpp' "$f"; then
-              printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-            fi
-            # Qt private headers (qpa/qplatformnativeinterface.h) live under a
-            # versioned dir on FreeBSD; expose that dir to the compiler.
-            QT_QPA=$(find /usr/local/include/qt6 -name qplatformnativeinterface.h -print -quit 2>/dev/null || true)
-            QT_PRIVATE=""
-            if [ -n "$QT_QPA" ]; then
-              QT_PRIVATE=$(dirname "$(dirname "$QT_QPA")")
-            fi
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
-              -DVulkanHeaders_FORCE_BUNDLED=ON -GNinja \
-              -DCMAKE_CXX_FLAGS="-I$QT_PRIVATE"
-            # Qt's moc does not inherit the frozen target's include dir in this
-            # VM; expose the CPM-downloaded headers on the default include path.
-            for d in .cache/cpm/frozen/*/include .cache/cpm/frozen/include; do
-              if [ -d "$d/frozen" ]; then
-                mkdir -p /usr/local/include
-                ln -sfn "$PWD/$d/frozen" /usr/local/include/frozen
-                break
-              fi
-            done
-            cmake --build build --target suyu suyu-cmd -j4
-            rm -rf _pkg && mkdir _pkg
-            cp build/bin/suyu _pkg/
-            cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
-            tar -czf suyu-nightly-freebsd-x64.tar.gz -C _pkg .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nightly-freebsd
-          path: suyu-nightly-freebsd-x64.tar.gz
           if-no-files-found: warn
 
