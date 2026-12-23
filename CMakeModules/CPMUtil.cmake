@@ -202,10 +202,8 @@ function(cpm_download url file)
             break()
         endif()
 
-        # Back off so that a brief outage of the host doesn't exhaust every try
-        math(EXPR delay "5 * (1 << ${i})")
-        echo_error("Download failed. Trying again in ${delay} seconds")
-        sleep(${delay})
+        echo_error("Download failed. Trying again in 5 seconds")
+        sleep(5)
     endforeach()
 
     # TODO: use return code or something

@@ -42,12 +42,6 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
-      # The time zone data comes from a host that is briefly down at times.
-      - name: Cache time zone data
-        uses: actions/cache@v4
-        with:
-          path: .cache/cpm/nx_tzdb
-          key: nx-tzdb-${{ hashFiles('cpmfile.json') }}
       - name: Install submodules
         run: |
           git -c submodule."externals/nxdumptool".update=none \
@@ -277,12 +271,6 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
-      # The time zone data comes from a host that is briefly down at times.
-      - name: Cache time zone data
-        uses: actions/cache@v4
-        with:
-          path: .cache/cpm/nx_tzdb
-          key: nx-tzdb-${{ hashFiles('cpmfile.json') }}
       - name: Install submodules
         shell: bash
         run: |
