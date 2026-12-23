@@ -1086,6 +1086,10 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
     bool has_base = false;
     bool has_seal = false;
     const std::string title_lower = ToLower(expect.title_id_hex);
+    const std::string application_lower = ToLower(expect.application_id_hex);
+    const auto save_title = [&](const std::string& name) {
+        return name == title_lower || (!application_lower.empty() && name == application_lower);
+    };
     std::set<std::string> dlls;
     for (const auto& dll : expect.runtime_dlls) {
         dlls.insert(NormalizeName(dll));
@@ -1148,7 +1152,7 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
             if (!std::regex_match(parts[5], hex32)) {
                 return false;
             }
-            return parts.size() == 6 || parts[6] == title_lower;
+            return parts.size() == 6 || save_title(parts[6]);
         }
         if (parts.size() >= 4 && parts[0] == "user" && parts[1] == "cache" &&
             parts[2] == "shader") {
@@ -1202,7 +1206,7 @@ std::vector<Finding> ValidateLocalExport(const fs::path& root,
         // A file somewhere inside this title's save folder.
         if (parts.size() >= 8 && parts[0] == "user" && parts[1] == "nand" && parts[2] == "user" &&
             parts[3] == "save" && std::regex_match(parts[4], hex16) &&
-            std::regex_match(parts[5], hex32) && parts[6] == title_lower) {
+            std::regex_match(parts[5], hex32) && save_title(parts[6])) {
             return true;
         }
         if (parts.size() >= 5 && parts[0] == "user" && parts[1] == "cache" &&

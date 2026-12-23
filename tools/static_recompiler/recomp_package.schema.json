@@ -27,7 +27,7 @@
       "const": true
     },
     "static_module_abi": {
-      "const": 2
+      "const": 4
     },
     "generator": {
       "type": "object",

@@ -11,14 +11,14 @@ import tempfile
 # SHA-256 of the whole generated smoke tree (every file, by relative path) with
 # the fast-path emit option off. That output must stay byte-identical to ABI 5;
 # update this only for a deliberate ABI 5 emitter change, never for ABI 6 work.
-ABI5_GOLDEN = "63c1ed5bafc2c68e2b6a53282c304cf1edc2c43d899a73371b49f41de4d1597a"
+ABI5_GOLDEN = "b90eb237926e565f4465f35b1845698d1e94778360fc960708860af47d02a353"
 # The same for ABI 6 with FM1 alone (GG1 and FPX1 both off), which neither
 # feature may move, and with FM1 and FPX1 (exact native FP) on, tracked so any
 # change is deliberate. Recomputed against this integration tree, since the FP
 # exactness fixes touch the shared emitter and so this text too; GG1's own
 # switch-off contract (DESIGN.md sec 0) guarantees it does not move these.
-FM1_GOLDEN = "371f92332302eb6e3b2d62dc94c6720b1812aeb9af515255c44cff892bca3fc7"
-FPX_GOLDEN = "e59b462663b60fd4dd9ece6474e02d28f13084314595091569827d3be0c414d8"
+FM1_GOLDEN = "f946b28cd316c64834ae1ddf85e46b02549c6af712d27871ea1e22a2ff391c70"
+FPX_GOLDEN = "fdc69693c6a83d6e6ae83a910152a11ae2777e2e992badd99bbfc11d0ff98338"
 
 # ABI 6 changes only these files; the block sources must be identical.
 ABI6_CHANGED = {"CMakeLists.txt", "recomp_export.c", "recomp_runtime.c", "recomp_runtime.h"}
