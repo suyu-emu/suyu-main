@@ -42,6 +42,12 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
+      # The time zone data comes from a host that is briefly down at times.
+      - name: Cache time zone data
+        uses: actions/cache@v4
+        with:
+          path: .cache/cpm/nx_tzdb
+          key: nx-tzdb-${{ hashFiles('cpmfile.json') }}
       - name: Install submodules
         run: |
           git -c submodule."externals/nxdumptool".update=none \
@@ -271,6 +277,12 @@ jobs:
           ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
+      # The time zone data comes from a host that is briefly down at times.
+      - name: Cache time zone data
+        uses: actions/cache@v4
+        with:
+          path: .cache/cpm/nx_tzdb
+          key: nx-tzdb-${{ hashFiles('cpmfile.json') }}
       - name: Install submodules
         shell: bash
         run: |
@@ -337,6 +349,7 @@ jobs:
             # Use the MinGW OpenSSL installed via pacman (MSVC .lib from choco
             # is incompatible with the MinGW GCC used by this job).
             windows) extra+=(-DOpenSSL_FORCE_SYSTEM=ON \
+                             -DYUZU_USE_BUNDLED_FFMPEG=ON \
                              -DCMAKE_PREFIX_PATH=C:/msys64/mingw64) ;;
             macos) extra+=(-Dfmt_FORCE_BUNDLED=ON -DVulkanHeaders_FORCE_BUNDLED=ON \
                            "-DCMAKE_PREFIX_PATH=$(brew --prefix)") ;;
