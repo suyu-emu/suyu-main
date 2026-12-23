@@ -2285,6 +2285,7 @@ static QString BuildIdToHex(const std::array<u8, 0x20>& build_id) {
 /// Information extracted from a single NSO module.
 struct NsoAnalysisResult {
     QString name;
+    std::array<u8, 0x20> build_id{};
     QString build_id_hex;
     u32 text_vaddr{};
     u32 text_size{};
@@ -2541,6 +2542,7 @@ static std::optional<NsoAnalysisResult> AnalyzeNsoFile(const FileSys::VirtualFil
 
     NsoAnalysisResult result{};
     result.name = QString::fromStdString(nso_file->GetName());
+    result.build_id = header.build_id;
     result.build_id_hex = BuildIdToHex(header.build_id);
 
     // Extract segment metadata
@@ -4072,7 +4074,8 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
                 mod.rodata_bytes.empty() ? nullptr : mod.rodata_bytes.data(),
                 mod.rodata_bytes.size(),
                 mod.data_bytes.empty() ? nullptr : mod.data_bytes.data(), mod.data_bytes.size(),
-                mod.entry_vaddr, game_name.toStdString(), &exported_roots);
+                mod.entry_vaddr, game_name.toStdString(), &exported_roots,
+                suyu::recomp::DefaultUnitSourceLimit, {}, &mod.build_id);
             emit_ok = true;
 
             // Report coverage, not just volume. Block and instruction counts say

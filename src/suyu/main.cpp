@@ -151,6 +151,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "core/core.h"
 #include "core/arm/recomp/arm_recomp.h"
 #include "core/arm/recomp/recomp_gap_session.h"
+#include "core/arm/recomp/recomp_gaps.h"
 #include "core/arm/recomp/recomp_image_features.h"
 #include "core/core_timing.h"
 #include "core/crypto/key_manager.h"
@@ -7114,6 +7115,9 @@ namespace {
         u64 base = 0;
         unsigned (*guard_v2)(unsigned) = nullptr;
         unsigned image_abi = 0;
+        // Build ID of the NSO this was made from, as lower-case hex. Empty for
+        // an image from before they were exported.
+        std::string build_id;
     };
 std::vector<QLibrary*> loaded_images;
 std::vector<RecompImage> loaded_records;
@@ -7218,7 +7222,9 @@ QString GMainWindow::FindRecompiledImageDirFor(const QString& game_path, u64 tit
             Common::FS::GetSuyuPath(Common::FS::SuyuPath::CacheDir) / "aot" /
             fmt::format("{:016X}", title_id))));
     }
+    // "exefs" is where exports put their modules; "recompiled" is the older name.
     candidates.append({
+        base + QStringLiteral("/aot_cache/exefs"),
         base + QStringLiteral("/aot_cache/recompiled"),
         base + QStringLiteral("/recompiled"),
     });
@@ -7558,9 +7564,17 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
             return refuse_bundle(QStringLiteral("image lacks current base/index/slice exports: %1")
                                      .arg(image_path));
         }
+        std::string build_id;
+        if (const auto image_build_id = reinterpret_cast<const u8* (*)()>(
+                lib->resolve("recomp_image_build_id"))) {
+            const u8* const bytes = image_build_id();
+            for (size_t i = 0; bytes != nullptr && i < 0x20; ++i) {
+                build_id += fmt::format("{:02x}", bytes[i]);
+            }
+        }
         records.push_back(
             RecompImage{owner.dirName().toStdString(), fn, set_base, run_slice, get_index, 0,
-                        guard_v2, abi});
+                        guard_v2, abi, std::move(build_id)});
     }
 
     if (found.empty()) {
@@ -7574,75 +7588,36 @@ int GMainWindow::LoadRecompiledImagesFrom(const QString& dir, bool require_curre
     loaded_images = std::move(found);
     loaded_records = std::move(records);
 
-    // Kernel module names carry an "nn" prefix that the export directories do
-    // not ("nnrtld" against "rtld"), so try both spellings.
-    Core::SetRecompBaseSetter([](size_t index, const char* module, const char*, u64 base) {
-        // Try the name first - it works for rtld - then fall back to load
-        // order. A game's own modules are not named after the files they were
-        // exported from: main is named after the game ("cross2_Release.nss"),
-        // and the others come through as "nnSdk" and "multimedia". Load order
-        // is identical across titles, so position is the dependable key.
-        // Switch load order is rtld, main, subsdk0..subsdk9, sdk. This table had
-        // only four entries {rtld, main, subsdk0, sdk}, which silently mismaps
-        // any title with more than one subsdk: the module at index 3 is subsdk1,
-        // but a 4-entry table hands it the *sdk* image, and every module from
-        // index 4 on gets no image at all.
-        //
-        // a second title loads nine modules. Four were left uncovered and one
-        // was given the wrong image, so most PCs resolved to a neighbouring
-        // module and missed. sdk is still matched by name first (kernel calls it
-        // "nnSdk"), which is what keeps it correct regardless of module count -
-        // it is the only entry whose position depends on how many subsdks a
-        // title happens to have.
-        static const char* kByLoadOrder[] = {
-            "rtld",    "main",    "subsdk0", "subsdk1", "subsdk2", "subsdk3",
-            "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9",
-            "sdk",
-        };
-
-        std::string name = module;
-        auto ci_equal = [](const std::string& a, const std::string& b) {
-            return a.size() == b.size() &&
-                   std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-                       return std::tolower(static_cast<unsigned char>(x)) ==
-                              std::tolower(static_cast<unsigned char>(y));
-                   });
-        };
-        auto match = [&](const std::string& candidate) -> RecompImage* {
-            for (auto& record : loaded_records) {
-                // Kernel module names ("nnSdk") and export directory names
-                // ("sdk") differ in case as well as the "nn" prefix already
-                // stripped above - a case-sensitive compare here silently
-                // fails and falls through to guessing by load order instead
-                // of the name actually matching.
-                if (ci_equal(record.name, candidate)) {
-                    return &record;
-                }
-            }
-            return nullptr;
-        };
-        RecompImage* record = match(name);
-        if (!record && name.rfind("nn", 0) == 0) {
-            record = match(name.substr(2));
+    // Bind each loaded module to the image built from it, by build ID, as
+    // suyu-cmd does. Only images that carry no build ID fall back to the module's
+    // name and load position (see RecompGaps::MatchImage). A module whose image
+    // came from another version of the game gets none and runs on the JIT.
+    Core::SetRecompBaseSetter([](size_t index, const char* module, const char* build_id,
+                                 u64 base) {
+        std::vector<Core::RecompGaps::ImageIdentity> images;
+        for (const auto& record : loaded_records) {
+            images.push_back({record.name, record.build_id});
         }
-        if (!record && index < std::size(kByLoadOrder)) {
-            record = match(kByLoadOrder[index]);
+        const std::string_view name = module ? module : "";
+        const std::string_view id = build_id ? build_id : "";
+        const auto image = Core::RecompGaps::MatchImage(images, index, name, id);
+        if (!image || !loaded_records[*image].set_base) {
+            LOG_WARNING(Frontend,
+                        "No recompiled image for module '{}' (#{}, build_id={}, base {:#x})", name,
+                        index, id.substr(0, 16), base);
+            return;
         }
-        if (record && record->set_base) {
-            // Misses in this module are gaps a re-export can close.
-            Core::RecompGaps::NoteImage(base, record->name);
-            if (record->base == base) {
-                return;
-            }
-            record->base = base;
-            record->set_base(base);
-            RebuildOwnerTable();
-            LOG_INFO(Frontend, "Recompiled image for module '{}' (#{}) based at {:#x}", name,
-                     index, base);
-        } else {
-            LOG_WARNING(Frontend, "No recompiled image for module '{}' (#{}, base {:#x})", name,
-                        index, base);
+        auto& record = loaded_records[*image];
+        // Misses in this module are gaps a re-export can close.
+        Core::RecompGaps::NoteImage(base, record.name);
+        if (record.base == base) {
+            return;
         }
+        record.base = base;
+        record.set_base(base);
+        RebuildOwnerTable();
+        LOG_INFO(Frontend, "Recompiled image '{}' bound to module '{}' (#{}, build_id={}, base {:#x})",
+                 record.name, name, index, id.substr(0, 16), base);
     });
 
     // Every image is keyed by an offset within its own module, so the
