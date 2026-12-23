@@ -3,6 +3,7 @@ name: Static recompiler CI
 on:
   push:
     branches:
+      - mk8-recomp
       - static-recompiler
   pull_request:
   workflow_dispatch:
@@ -12,7 +13,8 @@ permissions:
 
 concurrency:
   group: recompiler-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # On a branch, let a running commit finish so a break can be traced to it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   standalone:
