@@ -57,10 +57,17 @@ elseif (MSVC AND NOT CXX_CLANG AND ENABLE_LTO)
         DESTINATION
             ${NX_TZDB_BASE_DIR})
 else()
-    message(STATUS "Downloading time zone data...")
-    AddJsonPackage(tzdb)
+    # Kept in the repository because its host refuses downloads from some CI runners.
+    # From https://git.eden-emu.dev/eden-emu/tzdb_to_nx/releases/tag/230326 (public domain)
+    set(NX_TZDB_VERSION "230326")
+    message(STATUS "Using bundled time zone data ${NX_TZDB_VERSION}")
+    file(ARCHIVE_EXTRACT
+        INPUT
+            "${CMAKE_CURRENT_SOURCE_DIR}/${NX_TZDB_VERSION}.tar.gz"
+        DESTINATION
+            "${CMAKE_CURRENT_BINARY_DIR}")
 
-    set(NX_TZDB_BASE_DIR "${nx_tzdb_SOURCE_DIR}")
+    set(NX_TZDB_BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}/nx-tzdb-${NX_TZDB_VERSION}")
 endif()
 
 set(NX_TZDB_TZ_DIR "${NX_TZDB_BASE_DIR}/zoneinfo")

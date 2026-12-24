@@ -167,7 +167,8 @@ if(NOT WIN32)
     target_sources(common PRIVATE signal_chain.cpp signal_chain.h)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# The frontends call this wherever __unix__ is defined. It is a no-op without the gamemode client.
+if(UNIX AND NOT APPLE AND NOT ANDROID)
     target_sources(common PRIVATE linux/gamemode.cpp linux/gamemode.h)
 endif()
 
