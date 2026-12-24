@@ -346,6 +346,20 @@ void TestValidation(const fs::path& root) {
     }
     CHECK(other_title);
 
+    // A later program of a multi-program game may also hold its application's saves, but
+    // not that title's shader cache.
+    auto later = CreateStaging(root / "out-validate-later", &error);
+    const std::string program = "0100000000010001";
+    const fs::path later_pkg = MakePackage(*later, title);
+    auto later_expect = Expect(program);
+    CHECK(!ValidateLocalExport(later_pkg, later_expect).empty());
+    later_expect.application_id_hex = title;
+    CHECK(ValidateLocalExport(later_pkg, later_expect).empty());
+    Write(later_pkg / "user" / "cache" / "shader" / title / "vulkan.bin", "x");
+    CHECK(HasRule(ValidateLocalExport(later_pkg, later_expect), "user/cache/shader/" + title,
+                  "unexpected"));
+    CHECK(RemoveStaging(*later, &error));
+
     // Source exports keep aot_cache; a stray container or key text in it is caught.
     auto source = CreateStaging(root / "out-validate-src", &error);
     const fs::path src_pkg = MakePackage(*source, title);

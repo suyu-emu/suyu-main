@@ -28,8 +28,8 @@ CODE_OFF = MOD0_OFF + 0x1C  # first instruction after MOD0 (0x24)
 MSG_OFF = 0x40              # the marker's offset in .rodata, after the module path
 
 
-def _msg() -> bytes:
-    return MARKER.encode() + b"\n"
+def _msg(marker=MARKER) -> bytes:
+    return marker.encode() + b"\n"
 
 
 def _code_words() -> list:
@@ -51,7 +51,8 @@ def _code_words() -> list:
     ]
 
 
-def make_nso() -> bytes:
+def make_nso(marker=MARKER, build_id=b"SYNTHETIC-FIXTURE") -> bytes:
+    assert len(_msg(marker)) == len(_msg())  # the code passes a fixed length
     # --- .text: b <code>; MOD0 offset; MOD0; code; zero pad to a page ---
     text = bytearray()
     text += struct.pack("<I", 0x14000000 | (CODE_OFF >> 2))  # b #CODE_OFF (entry at text+0)
@@ -76,13 +77,13 @@ def make_nso() -> bytes:
     path = b"synthetic/main.nss"
     rodata = bytearray(struct.pack("<Ii", 0, len(path)) + path)
     rodata += b"\x00" * (MSG_OFF - len(rodata))
-    rodata += _msg()
+    rodata += _msg(marker)
     rodata += b"\x00" * (PAGE - len(rodata))
     data = bytearray(PAGE)  # zero-filled: .dynamic is a lone DT_NULL
 
     file_off = 0x100
     offs = [file_off, file_off + len(text), file_off + len(text) + len(rodata)]
-    build_id = b"SYNTHETIC-FIXTURE".ljust(0x20, b"\x00")
+    build_id = build_id.ljust(0x20, b"\x00")
     hdr = bytearray()
     hdr += b"NSO0"
     hdr += struct.pack("<III", 0, 0, 0)  # version, reserved, flags=0 (no LZ4, no hash check)
@@ -100,6 +101,15 @@ def make_nso() -> bytes:
     return bytes(hdr) + bytes(text) + bytes(rodata) + bytes(data)
 
 
+def make_marker_ips(old: str, new: str) -> bytes:
+    """An IPS patch for make_nso's main that changes the marker it prints."""
+    assert len(old) == len(new)
+    data = new.encode()
+    # IPS offsets count from the start of the decompressed NSO file, header included.
+    return (b"PATCH" + (0x100 + RODATA_LOC + MSG_OFF).to_bytes(3, "big") +
+            len(data).to_bytes(2, "big") + data + b"EOF")
+
+
 def _svc_mask_cap(svcs) -> list:
     """SyscallMask caps: id bits[0:5]=0b01111, mask bits[5:29], index bits[29:32] (24 SVCs each)."""
     groups = {}
@@ -108,7 +118,7 @@ def _svc_mask_cap(svcs) -> list:
     return [0xF | (mask << 5) | (idx << 29) for idx, mask in sorted(groups.items())]
 
 
-def make_npdm() -> bytes:
+def make_npdm(title_id=TITLE_ID) -> bytes:
     caps = [
         0x030043F7,                          # CorePriority: cores 0-3, prio 16-63 (suyu default)
         *_svc_mask_cap([0x07, 0x0B, 0x27]),  # ExitProcess, SleepThread, OutputDebugString
@@ -126,7 +136,7 @@ def make_npdm() -> bytes:
     fah_o = 0x40
     sac_o = fah_o + len(fah)
     kac_o = sac_o + len(sac)
-    aci_hdr = (b"ACI0" + b"\x00" * 0xC + struct.pack("<Q", TITLE_ID) + b"\x00" * 8 +
+    aci_hdr = (b"ACI0" + b"\x00" * 0xC + struct.pack("<Q", title_id) + b"\x00" * 8 +
                struct.pack("<6I", fah_o, len(fah), sac_o, len(sac), kac_o, len(kac)) +
                b"\x00" * 8)
     assert len(aci_hdr) == 0x40, len(aci_hdr)
@@ -139,7 +149,7 @@ def make_npdm() -> bytes:
     kac_o2 = sac_o2 + len(sac)
     acid_hdr = (b"\x00" * 0x200 + b"ACID" + struct.pack("<I", 0) + b"\x00" * 4 +
                 struct.pack("<I", 0) +  # flags: Application pool, non-production
-                struct.pack("<QQ", TITLE_ID, TITLE_ID) +
+                struct.pack("<QQ", title_id, title_id) +
                 struct.pack("<6I", fac_o, len(fac), sac_o2, len(sac), kac_o2, len(kac)) +
                 b"\x00" * 8)
     assert len(acid_hdr) == 0x240, len(acid_hdr)
@@ -168,13 +178,13 @@ def _romfs_hash(parent: int, name: bytes) -> int:
     return h
 
 
-def make_romfs() -> bytes:
+def make_romfs(file_name=ROMFS_FILE_NAME, file_data=ROMFS_FILE_DATA) -> bytes:
     empty = 0xFFFFFFFF
-    name = ROMFS_FILE_NAME.encode()
+    name = file_name.encode()
     dir_hash = struct.pack("<I", 0)  # 1 bucket -> root dir at dir-meta offset 0
     root = struct.pack("<6I", 0, empty, empty, 0, _romfs_hash(0, b""), 0)  # child_file = offset 0
     file_hash = struct.pack("<I", 0)  # 1 bucket -> file at file-meta offset 0
-    fent = struct.pack("<IIQQII", 0, empty, 0, len(ROMFS_FILE_DATA),
+    fent = struct.pack("<IIQQII", 0, empty, 0, len(file_data),
                        _romfs_hash(0, name), len(name))
     fent += name + b"\x00" * (-len(name) % 4)
     off = 0x50
@@ -190,7 +200,7 @@ def make_romfs() -> bytes:
     hdr = struct.pack("<Q8QQ", 0x50, dh_o, len(dir_hash), dm_o, len(root),
                       fh_o, len(file_hash), fm_o, len(fent), data_o)
     body = hdr + dir_hash + root + file_hash + fent
-    body += b"\x00" * (data_o - len(body)) + ROMFS_FILE_DATA
+    body += b"\x00" * (data_o - len(body)) + file_data
     return body
 
 
@@ -317,6 +327,87 @@ def write_titlekey_dlc_nsp(path, title_id, application_id, title_key) -> dict:
     p.write_bytes(make_pfs0([(meta_id + ".cnmt.nca", meta), (rights_id.hex() + ".tik", ticket),
                              ("not-a-ticket.tik", b"\xff" * 16)]))
     return {"rights_id": rights_id.hex(), "ticket": ticket, "meta_id": meta_id}
+
+
+def _sha256_section(data: bytes, fs_type: int):
+    """An unencrypted NCA section with a one-level SHA-256 hash: (FS header, section bytes)."""
+    block = 0x1000
+    table = b"".join(hashlib.sha256(data[i:i + block]).digest()
+                     for i in range(0, len(data), block))
+    data_offset = (len(table) + 0x1FF) & ~0x1FF
+    body = table + bytes(data_offset - len(table)) + data
+    body += bytes(-len(body) % 0x200)
+    header = bytearray(0x200)
+    struct.pack_into("<HBBB", header, 0, 2, fs_type, 2, 1)
+    struct.pack_into("<32sii", header, 0x8, hashlib.sha256(table).digest(), block, 2)
+    struct.pack_into("<qqqq", header, 0x30, 0, len(table), data_offset, len(data))
+    return bytes(header), body
+
+
+def make_nca(title_id: int, content_type: int, sections) -> bytes:
+    """An NCA with a plaintext header and unencrypted (fs_type, data) sections, like
+    make_meta_nca's."""
+    offset = 0xC00
+    fs_headers, body, entries = b"", b"", []
+    for fs_type, data in sections:
+        header, section = _sha256_section(data, fs_type)
+        entries.append((offset // 0x200, (offset + len(section)) // 0x200))
+        fs_headers += header
+        body += section
+        offset += len(section)
+    nca = bytearray(0x400)
+    nca[0x200:0x204] = b"NCA3"
+    nca[0x205] = content_type
+    struct.pack_into("<QQII", nca, 0x208, offset, title_id, 0, 0x000C1100)
+    for index, (start, end) in enumerate(entries):
+        struct.pack_into("<II", nca, 0x240 + 0x10 * index, start, end)
+        digest = hashlib.sha256(fs_headers[0x200 * index:0x200 * (index + 1)]).digest()
+        nca[0x280 + 0x20 * index:0x2A0 + 0x20 * index] = digest
+    return bytes(nca) + fs_headers.ljust(0x800, b"\x00") + body
+
+
+# A made-up game whose file holds two programs. Unlike TITLE_ID this ends in 000, as a base
+# game's title ID does: suyu reads 0x800 in a container's title IDs as an update.
+COLLECTION_TITLE = 0x0100000000E58000
+
+
+def write_multi_program_nsp(path) -> dict:
+    """An NSP laid out like a game collection: one application, two program NCAs whose title
+    IDs differ in the last digit, each with its control NCA (the NSP loader expects one).
+    Each program prints its own marker."""
+    programs, entries, records = [], [], b""
+    for index in range(2):
+        title_id = COLLECTION_TITLE + index
+        marker = "SUYU_EXPORT_PROGRAM_%02d" % index
+        build_id = b"SYNTHETIC-PROGRAM-%d" % index
+        exefs = make_pfs0([("main", make_nso(marker, build_id)), ("main.npdm", make_npdm(title_id))])
+        nacp = bytearray(0x4000)
+        name = b"Synthetic Program %d" % index
+        for language in range(16):
+            nacp[0x300 * language:0x300 * language + len(name)] = name
+        nacp[0x3060:0x3065] = b"1.0.0"
+        # (NCA content type, record type): program = (0, 1), control = (2, 3)
+        for content_type, record_type, sections in (
+                (0, 1, [(1, exefs), (0, make_romfs())]),
+                (2, 3, [(0, make_romfs("control.nacp", bytes(nacp)))])):
+            nca = make_nca(title_id, content_type, sections)
+            digest = hashlib.sha256(nca).digest()
+            entries.append((digest[:16].hex() + ".nca", nca))
+            # hash, NCA ID, size, record type, ID offset
+            records += (digest + digest[:16] + len(nca).to_bytes(6, "little") +
+                        bytes([record_type, index]))
+        programs.append({"title_id": title_id, "marker": marker,
+                         "build_id": build_id.ljust(0x20, b"\x00").hex()})
+    cnmt = (struct.pack("<QIBBHHHB2sBI4x", COLLECTION_TITLE, 0, 0x80, 0, 0x10, 4, 0, 0,
+                        b"\x00\x00", 1, 0) +
+            struct.pack("<QQ", COLLECTION_TITLE | 0x800, 0) + records)
+    meta = make_nca(COLLECTION_TITLE, 1,
+                    [(1, make_pfs0([("Application_%016x.cnmt" % COLLECTION_TITLE, cnmt)]))])
+    entries.append((hashlib.sha256(meta).hexdigest()[:32] + ".cnmt.nca", meta))
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(make_pfs0(entries))
+    return {"programs": programs}
 
 
 def write_fixture(directory) -> dict:

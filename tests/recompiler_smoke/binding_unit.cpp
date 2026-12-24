@@ -1,5 +1,5 @@
 // smoke_binding_unit: which recompiled image each loaded module is given
-// (Core::RecompGaps::MatchImage, used by suyu-cmd's base setter).
+// (Core::RecompGaps::MatchImage, used by the base setters of suyu-cmd and the desktop app).
 //
 // Regression: images used to be bound by position - the loader's Nth module
 // got the registration's Nth image. A Hybrid export that leaves main to the

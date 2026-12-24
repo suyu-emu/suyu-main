@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -45,8 +44,14 @@ public:
     /// Wait for the next event on the main thread.
     void WaitEvent();
 
-    /// Supplies the frontend configuration writer used by the F12 controls panel.
-    void SetConfigSaveCallback(std::function<void()> callback);
+    void RefreshWindowStatus();
+
+    /// Hand connected gamepads to player slots; see SuyuCmd::AssignControllers.
+    void AutoAssignControllers();
+
+    /// Replay the TAS script from the user TAS directory instead of waiting for
+    /// a hotkey, and quit once it runs out. Call before the system is run.
+    void EnableTasPlayback();
 
     // Sets the window icon from suyu.bmp
     void SetWindowIcon();
@@ -61,18 +66,6 @@ public:
     /// responding. Returns false once the player has asked to close the window; the
     /// request stays queued for the main loop.
     bool PumpEventsWhileLoading();
-
-    /// Enables TAS playback for this window.
-    void EnableTasPlayback();
-
-    /// Refreshes the title bar and controller assignments.
-    void RefreshWindowStatus();
-
-    /// Auto-assigns connected controllers to players.
-    void AutoAssignControllers();
-
-    /// Persists native controller mappings.
-    void SaveNativeControls();
 
 protected:
     /// Called by WaitEvent when a key is pressed or released.
@@ -157,9 +150,6 @@ protected:
 
     /// suyu core instance
     Core::System& system;
-
-    /// Persists live input changes made through the F12 controls panel.
-    std::function<void()> config_save_callback;
 };
 
 class DummyContext : public Core::Frontend::GraphicsContext {};

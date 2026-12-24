@@ -84,7 +84,7 @@ emulator integration or title compatibility.
 
 ## Image binding
 
-`smoke_binding_unit` checks `RecompGaps::MatchImage`, which suyu-cmd uses to
+`smoke_binding_unit` checks `RecompGaps::MatchImage`, which suyu-cmd and the desktop app use to
 give each loaded module its recompiled image: by build ID, so a Hybrid
 registration that leaves a module out (here main) still binds every other
 image to its own module, the omitted module gets none, and an image whose
