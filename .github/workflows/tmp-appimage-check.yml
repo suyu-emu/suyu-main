@@ -1,0 +1,30 @@
+name: Temporary AppImage check
+on:
+  push:
+    branches: [claude/project-thread-0fa9fr]
+    paths: [.github/workflows/tmp-appimage-check.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-standard
+          run-id: 51769569359
+          github-token: ${{ github.token }}
+          path: dl
+      - run: |
+          find dl -type f -exec ls -l {} \;
+          mv "$(find dl -name '*.AppImage')" suyu.AppImage; chmod +x suyu.AppImage; sha256sum suyu.AppImage
+          docker run --rm -v "$PWD:/w" fedora:44 bash -c '
+            cat /etc/fedora-release
+            dnf -q -y install findutils binutils mesa-libGL mesa-libEGL mesa-vulkan-drivers vulkan-loader fontconfig libX11 libxcb libxkbcommon-x11 dejavu-sans-fonts pulseaudio-libs alsa-lib >/dev/null 2>&1
+            cd /tmp && /w/suyu.AppImage --appimage-extract >/dev/null; cd squashfs-root
+            for f in usr/bin/suyu usr/bin/suyu-cmd; do echo "$f fix string: $(grep -c -a "Still waiting for service threads" $f)"; done
+            ls usr/lib | grep -E "boost|avcodec|Qt6Core"
+            echo "missing libraries:"; ldd usr/bin/suyu | grep "not found"
+            QT_QPA_PLATFORM=offscreen timeout 20 /w/suyu.AppImage --appimage-extract-and-run > /tmp/log 2>&1; echo "exit $? (124 means still running after 20 s)"
+            tail -20 /tmp/log; find / -name "suyu_log.txt" 2>/dev/null -exec head -12 {} \;'
