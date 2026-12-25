@@ -79,6 +79,8 @@ android {
     packaging {
         // This is necessary for libadrenotools custom driver loading
         jniLibs.useLegacyPackaging = true
+        // protobuf-javalite ships its .proto sources, which nothing reads at runtime
+        resources.excludes += "google/protobuf/*.proto"
     }
 
     androidResources {

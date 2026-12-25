@@ -407,6 +407,6 @@
   },
   "source_fixture_review": {
     "file": "source-fixtures.lock.json",
-    "canonical_sha256": "837ab6670cf4507427c8dda2e1491b4ddadf863d6654e6085608f55f77c4677d"
+    "canonical_sha256": "eefe83f8b2a105ca4ac1049a1eebac3b71f968e87ec4fd7118029f0aed7c5bce"
   }
 }

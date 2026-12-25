@@ -323,8 +323,8 @@
       ]
     },
     {
-      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.2.debian.tar.xz",
-      "archive_sha256": "2928da323658936427908c055a9f5f2eddb1a48d60a58d6e161985d36abdc5dc",
+      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.3.debian.tar.xz",
+      "archive_sha256": "ae7cfe97e2eb5d0155d6b90367590f74bd8a38fecdafc63a5bab94a5ef496a8a",
       "ancestors": [],
       "name": "debian/tests/srcs/log/CMakeLists.txt",
       "raw_name_hex": "64656269616e2f74657374732f737263732f6c6f672f434d616b654c697374732e747874",
@@ -340,8 +340,8 @@
       "review_reason": "Authenticated published source code/documentation or static regression fixture, not runtime userdata"
     },
     {
-      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.2.debian.tar.xz",
-      "archive_sha256": "2928da323658936427908c055a9f5f2eddb1a48d60a58d6e161985d36abdc5dc",
+      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.3.debian.tar.xz",
+      "archive_sha256": "ae7cfe97e2eb5d0155d6b90367590f74bd8a38fecdafc63a5bab94a5ef496a8a",
       "ancestors": [],
       "name": "debian/tests/srcs/log/demo1.cpp",
       "raw_name_hex": "64656269616e2f74657374732f737263732f6c6f672f64656d6f312e637070",
@@ -357,8 +357,8 @@
       "review_reason": "Authenticated published source code/documentation or static regression fixture, not runtime userdata"
     },
     {
-      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.2.debian.tar.xz",
-      "archive_sha256": "2928da323658936427908c055a9f5f2eddb1a48d60a58d6e161985d36abdc5dc",
+      "archive_name": "boost1.83_1.83.0-2.1ubuntu3.3.debian.tar.xz",
+      "archive_sha256": "ae7cfe97e2eb5d0155d6b90367590f74bd8a38fecdafc63a5bab94a5ef496a8a",
       "ancestors": [],
       "name": "debian/tests/srcs/log/demo2.cpp",
       "raw_name_hex": "64656269616e2f74657374732f737263732f6c6f672f64656d6f322e637070",
@@ -13820,8 +13820,8 @@
       "review_reason": "Exact upstream source alias/test-tree link; raw type and target are bound, never followed"
     },
     {
-      "archive_name": "krb5_1.20.1-6ubuntu2.10.debian.tar.xz",
-      "archive_sha256": "e3a9136f4c3d93f41b5ffb3533ff472fedf52efecebaba79127fbc1fbdced6ca",
+      "archive_name": "krb5_1.20.1-6ubuntu2.13.debian.tar.xz",
+      "archive_sha256": "8d54dcdc3b71af8f856c7eebfcde420e9d31eb648f0a5a22eba0ab06717f59ad",
       "ancestors": [],
       "name": "debian/krb5-kdc.news",
       "raw_name_hex": "64656269616e2f6b7262352d6b64632e6e657773",
@@ -14296,8 +14296,8 @@
       "review_reason": "Exact upstream codec/archive regression data; immutable fixture bytes retained and raw-scanned"
     },
     {
-      "archive_name": "nghttp2_1.59.0-1ubuntu0.4.debian.tar.xz",
-      "archive_sha256": "f9f73792cc9c1b903dac7ab6742674e275cc8fb0489c536dba644baccc777119",
+      "archive_name": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+      "archive_sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
       "ancestors": [],
       "name": "debian/libnghttp2-14.docs",
       "raw_name_hex": "64656269616e2f6c69626e6768747470322d31342e646f6373",
@@ -14313,8 +14313,8 @@
       "review_reason": "Exact upstream source alias/test-tree link; raw type and target are bound, never followed"
     },
     {
-      "archive_name": "nghttp2_1.59.0-1ubuntu0.4.debian.tar.xz",
-      "archive_sha256": "f9f73792cc9c1b903dac7ab6742674e275cc8fb0489c536dba644baccc777119",
+      "archive_name": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+      "archive_sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
       "ancestors": [],
       "name": "debian/libnghttp2-dev.docs",
       "raw_name_hex": "64656269616e2f6c69626e6768747470322d6465762e646f6373",
@@ -14330,8 +14330,8 @@
       "review_reason": "Exact upstream source alias/test-tree link; raw type and target are bound, never followed"
     },
     {
-      "archive_name": "nghttp2_1.59.0-1ubuntu0.4.debian.tar.xz",
-      "archive_sha256": "f9f73792cc9c1b903dac7ab6742674e275cc8fb0489c536dba644baccc777119",
+      "archive_name": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+      "archive_sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
       "ancestors": [],
       "name": "debian/nghttp2-client.docs",
       "raw_name_hex": "64656269616e2f6e6768747470322d636c69656e742e646f6373",
@@ -14347,8 +14347,8 @@
       "review_reason": "Exact upstream source alias/test-tree link; raw type and target are bound, never followed"
     },
     {
-      "archive_name": "nghttp2_1.59.0-1ubuntu0.4.debian.tar.xz",
-      "archive_sha256": "f9f73792cc9c1b903dac7ab6742674e275cc8fb0489c536dba644baccc777119",
+      "archive_name": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+      "archive_sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
       "ancestors": [],
       "name": "debian/nghttp2-proxy.docs",
       "raw_name_hex": "64656269616e2f6e6768747470322d70726f78792e646f6373",
@@ -14364,8 +14364,8 @@
       "review_reason": "Exact upstream source alias/test-tree link; raw type and target are bound, never followed"
     },
     {
-      "archive_name": "nghttp2_1.59.0-1ubuntu0.4.debian.tar.xz",
-      "archive_sha256": "f9f73792cc9c1b903dac7ab6742674e275cc8fb0489c536dba644baccc777119",
+      "archive_name": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+      "archive_sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
       "ancestors": [],
       "name": "debian/nghttp2-server.docs",
       "raw_name_hex": "64656269616e2f6e6768747470322d7365727665722e646f6373",
@@ -45234,8 +45234,8 @@
       "review_reason": "Exact upstream codec/archive regression data; immutable fixture bytes retained and raw-scanned"
     },
     {
-      "archive_name": "xz-utils_5.6.1+really5.4.5-1ubuntu0.3.debian.tar.xz",
-      "archive_sha256": "03f321901f6e1c56235cd7ae6a6784c104b1b1060ca3afa5a5806e345ee72e01",
+      "archive_name": "xz-utils_5.6.1+really5.4.5-1ubuntu0.4.debian.tar.xz",
+      "archive_sha256": "b11106c2e0e0898d87cf186d14073770c1ff8999e7c8c4cb02b55bfc0cc8b424",
       "ancestors": [],
       "name": "debian/liblzma5-udeb.install",
       "raw_name_hex": "64656269616e2f6c69626c7a6d61352d756465622e696e7374616c6c",
