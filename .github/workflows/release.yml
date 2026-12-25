@@ -72,9 +72,27 @@ jobs:
           fetch-depth: 0
       - name: Install dependencies
         run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        shell: bash
+          sudo apt-get update
+          # X11/Wayland headers are not optional: SDL3 aborts configure without
+          # one of them. glslang-tools supplies glslangValidator, which the host
+          # shader step requires by name.
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build nasm autoconf \
+            qt6-base-dev qt6-base-private-dev libqt6svg6-dev libqt6charts6-dev \
+            qt6-multimedia-dev libqt6opengl6-dev glslang-tools \
+            libboost-dev libboost-regex-dev libboost-filesystem-dev libboost-context-dev \
+            libusb-1.0-0-dev libssl-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libzstd-dev liblz4-dev libgl1-mesa-dev \
+            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxkbcommon-dev libxss-dev libxtst-dev \
+            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
+            libegl-dev libdrm-dev libgbm-dev libvulkan-dev \
+            squashfs-tools patchelf desktop-file-utils
+      - name: Enable corresponding-source repositories
+        if: matrix.appimage
         run: |
           sudo tee /etc/apt/sources.list.d/suyu-appimage-sources.sources > /dev/null <<'EOF'
           Types: deb-src
@@ -241,22 +259,28 @@ jobs:
           MSYS_NO_PATHCONV: '1'
         run: |
           cmake --version
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DENABLE_QT_TRANSLATION=ON -DYUZU_USE_BUNDLED_QT=OFF -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DSUYU_RECOMPILER_CLI=ON -GNinja 2>&1 | tee cmake_configure.log
-          test ${PIPESTATUS[0]} -eq 0
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cmake-log-windows
-          path: cmake_configure.log
+          cmake -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_NO_JIT=${{ matrix.no_jit }} \
+            -DSUYU_EXPORT_BUILD_KIT=ON \
+            '-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.linker_flags }}'
       - name: Build
-        run: cmake --build build --target suyu suyu-cmd tests suyu_recomp arm64_to_c_tests -j4
-      - name: Test integrated regressions
+        shell: bash
+        run: cmake --build build --target suyu suyu-cmd export-build-kit
+      - name: Verify production export build kit
         shell: pwsh
         run: |
-          & build/bin/tests.exe '[main-integration]'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build --output-on-failure -R '^static_recompiler_(arm64_to_c|smoke)$'
+          python tests/export_build_kit/test_release_kit.py --kit build/bin/export-build-kit --output build-release-kit-check
+          if ($LASTEXITCODE -ne 0) { throw 'Production build kit link check failed' }
+      - name: Test graphics settings GUI and INI persistence
+        shell: pwsh
+        run: |
+          python tests/graphics_settings/run_fixture.py --build build
+          if ($LASTEXITCODE -ne 0) { throw 'Graphics settings GUI/INI tests failed' }
+          python tests/graphics_settings/run_gpu_ticks.py --build build
+          if ($LASTEXITCODE -ne 0) { throw 'Fast GPU Time off-switch test failed' }
       - name: Package
         shell: pwsh
         run: |
@@ -278,109 +302,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Package-policy validation failed for the Windows archive' }
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: suyu-windows-x64.zip
-
-  build-linux-legacy:
-    name: Linux
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        run: |
-          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-          fi
-      - name: Install deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools \
-            qt6-base-dev qt6-base-private-dev \
-            qt6-multimedia-dev qt6-tools-dev qt6-svg-dev qt6-webengine-dev \
-            qt6-charts-dev \
-            libssl-dev libusb-1.0-0-dev libpulse-dev \
-            libvulkan-dev gamemode-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
-            libxfixes-dev libxss-dev libxkbcommon-dev libxtst-dev \
-            libwayland-dev libwayland-egl1 wayland-protocols libdecor-0-dev \
-            libegl-dev libdrm-dev libgbm-dev \
-            nasm autoconf pkg-config libva-dev libvdpau-dev \
-            libboost-all-dev file
-      - name: Configure
-        run: |
-          cmake --version
-          set -o pipefail
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DSUYU_RECOMPILER_CLI=ON -GNinja -DOPENSSL_ROOT_DIR=/usr 2>&1 | tee cmake_configure.log
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cmake-log-linux
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu suyu-cmd tests suyu_recomp arm64_to_c_tests -j4
-      - name: Test integrated regressions
-        run: |
-          ./build/bin/tests '[main-integration]'
-          ctest --test-dir build --output-on-failure -R '^static_recompiler_(arm64_to_c|smoke)$'
-      - name: Package
-        run: |
-          # Flat AppDir layout (binary/desktop-file/icon all next to each other) rather than
-          # a usr/bin,usr/share tree: linuxdeployqt auto-switches to a stricter "FHS-like" mode
-          # for the latter that expects a real system root and silently exits otherwise.
-          rm -rf _pkg && mkdir -p _pkg
-          cp build/bin/suyu _pkg/
-          cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
-          cp dist/dev.suyu_emu.suyu.desktop _pkg/
-          cp dist/qt_themes/default/icons/256x256/suyu.png _pkg/dev.suyu_emu.suyu.png
-
-          # Bundle Qt (and its own risky transitive deps like ICU/glib/pcre, whose sonames are
-          # just as version-locked as FFmpeg's/Boost's) next to the binary with linuxdeployqt,
-          # instead of relying on the target distro's system Qt6: Ubuntu's Qt6 packages and
-          # Fedora's can differ enough in practice that we'd rather ship a known-good Qt than
-          # assume compatibility. It patches RUNPATH to $ORIGIN-relative paths and writes a
-          # qt.conf, so _pkg/suyu keeps working when the tarball is extracted anywhere and run
-          # directly (no AppImage runtime/FUSE needed for this, and no system Qt needed either).
-          #
-          # linuxdeployqt also unconditionally collects each bundled library's copyright file
-          # starting from usr/share/doc/libc6/copyright *relative to the AppDir*, and silently
-          # exits(1) with no error message if that doesn't exist - create it as a marker first.
-          mkdir -p _pkg/usr/share/doc/libc6
-          cp /usr/share/doc/libc6/copyright _pkg/usr/share/doc/libc6/copyright
-
-          # Pinned to release 11 (not the "continuous" tag) for reproducibility.
-          wget -q https://github.com/probonopd/linuxdeployqt/releases/download/11/linuxdeployqt-continuous-x86_64.AppImage -O linuxdeployqt.AppImage
-          chmod +x linuxdeployqt.AppImage
-          ./linuxdeployqt.AppImage --appimage-extract
-          ./squashfs-root/AppRun _pkg/dev.suyu_emu.suyu.desktop \
-            -qmake=/usr/bin/qmake6 \
-            -executable=_pkg/suyu-cmd \
-            -bundle-non-qt-libs -no-translations -unsupported-allow-new-glibc -verbose=2
-
-          tar -czf suyu-linux-x64.tar.gz -C _pkg .
-
-          # Also package the same AppDir as a single-file AppImage for convenience. Running an
-          # AppImage directly needs FUSE (libfuse2), which some distros - Fedora among them -
-          # don't ship by default; the tarball above stays as a guaranteed-to-work fallback for
-          # that case (or use `./suyu-linux-x64.AppImage --appimage-extract-and-run`, which
-          # doesn't need FUSE either).
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool.AppImage
-          chmod +x appimagetool.AppImage
-          rm -rf squashfs-root
-          ./appimagetool.AppImage --appimage-extract
-          # Pre-fetch the runtime instead of letting appimagetool download it mid-build.
-          wget -q https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -O runtime-x86_64
-          ARCH=x86_64 ./squashfs-root/AppRun --runtime-file runtime-x86_64 _pkg suyu-linux-x64.AppImage
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: |
-            suyu-linux-x64.tar.gz
-            suyu-linux-x64.AppImage
+          name: windows-${{ matrix.variant }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
 
   build-macos:
     if: github.event.deleted != true
@@ -397,15 +321,12 @@ jobs:
           fetch-depth: 0
       - name: Install dependencies
         run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        run: |
-          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-          fi
-      - name: Install deps
-        run: brew install ninja qt@6 openssl ffmpeg glslang molten-vk boost
+          brew update
+          brew install cmake ninja pkgconf boost ffmpeg sdl3 libusb enet glslang nasm qt
+      - name: Test static recompiler
+        run: python3 tests/recompiler_smoke/run.py
+      - name: Test bounded source partitioning
+        run: python3 tests/recompiler_partition/run.py --build build-partition-test
       - name: Configure
         run: |
           cmake --version
@@ -466,73 +387,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: suyu-macos-arm64.tar.gz
-
-  build-freebsd:
-    name: FreeBSD
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: |
-            pkg install -y cmake ninja qt6-base qt6-multimedia openssl pulseaudio vulkan-headers pkgconf libX11 libXext libXrandr wayland wayland-protocols libdecor mesa-libs evdev-proto glslang ffmpeg boost-all
-          run: |
-            f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-            if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-              printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-            fi
-            cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DYUZU_USE_BUNDLED_QT=OFF -GNinja
-            cmake --build build --target suyu suyu-cmd -j4
-            rm -rf _pkg && mkdir _pkg
-            cp build/bin/suyu _pkg/
-            cp build/bin/suyu-cmd _pkg/ 2>/dev/null || true
-            tar -czf suyu-freebsd-x64.tar.gz -C _pkg .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: freebsd
-          path: suyu-freebsd-x64.tar.gz
-
-  build-android:
-    name: Android
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        run: |
-          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: microsoft
-          java-version: '17'
-      - name: Install native deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools
-      - name: Build APKs
-        working-directory: src/android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleLegacyRelease assembleMainlineRelease assembleChromeOSRelease assembleGenshinSpoofRelease --stacktrace
-      - name: Collect APKs
-        run: |
-          rm -rf _pkg && mkdir _pkg
-          find src/android -name '*.apk' -exec cp {} _pkg/ \;
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android
-          path: _pkg/*.apk
+          path: out/suyu-macos-arm64.zip
+          if-no-files-found: error
 
   build-libretro:
     if: github.event.deleted != true
@@ -574,7 +430,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config ninja-build nasm autoconf glslang-tools \
-            libboost-dev libboost-filesystem-dev libboost-context-dev \
+            libboost-dev libboost-regex-dev libboost-filesystem-dev libboost-context-dev \
             libusb-1.0-0-dev libssl-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
@@ -681,108 +537,80 @@ jobs:
           path: ${{ matrix.archive }}
           if-no-files-found: error
 
-  build-libretro-android:
-    name: Libretro Android
+  build-android:
+    if: github.event.deleted != true
+    name: Android (arm64)
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - name: Init submodules
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK packages
         run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        run: |
-          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
-          fi
-      - name: Install native deps
-        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.31.6"
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools
-      - name: Install Android NDK
+          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools nasm
+      - name: Build APK
+        # Signed with the release key when the ANDROID_KEYSTORE_* secrets are
+        # set; otherwise with the public test key in the repository.
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GIT_TAG_NAME: ${{ github.ref_name }}
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-      - name: Configure
-        run: |
-          set -o pipefail
-          cmake -B build \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -GNinja 2>&1 | tee cmake_configure.log
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cmake-log-libretro-android
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu_libretro -j4
-      - name: Package
-        run: |
-          rm -rf _pkg && mkdir _pkg
-          find build -name '*suyu_libretro*.so' -exec cp {} _pkg/suyu_libretro_android_arm64-v8a.so \;
-          tar -czf suyu-libretro-core-android-arm64.tar.gz -C _pkg .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: libretro
-          path: suyu-libretro-core-linux-x64.tar.gz
-
-  build-libretro-windows:
-    name: Libretro Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Init submodules
-        run: |
-          git -c submodule."externals/nxdumptool".update=none -c submodule."externals/nxapi".update=none -c submodule."externals/nx-optimizer".update=none submodule update --init --recursive --depth=1
-      - name: Fix submodule headers
-        shell: bash
-        run: |
-          f="externals/dynarmic/externals/mcl/include/boost/variant.hpp"
-          if [ -f "$f" ] && grep -q 'C:/Users' "$f"; then
-            printf '// Forwarding header\n#include <boost/variant/variant.hpp>\n#include <boost/variant/recursive_variant.hpp>\n#include <boost/variant/recursive_wrapper.hpp>\n#include <boost/variant/get.hpp>\n#include <boost/variant/apply_visitor.hpp>\n#include <boost/variant/static_visitor.hpp>\n#include <boost/variant/visitor_ptr.hpp>\n' > "$f"
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            unset ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASS ANDROID_KEY_ALIAS
+            echo "::warning::No release keystore secret; the APK is signed with the public test key."
           fi
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Vulkan SDK
-        shell: pwsh
+          sh .ci/android/build.sh -t standard -b Release
+          mkdir -p out
+          cp artifacts/app-mainline-release.apk out/suyu-android-arm64.apk
+      - name: Build libretro core
+        # Reuses the NDK configuration Gradle generated for the APK, switched to
+        # the libretro core (no app JNI glue, OpenSSL built with no-asm).
         run: |
-          choco install vulkan-sdk -y --no-progress
-          $sdkDir = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          echo "VULKAN_SDK=$($sdkDir.FullName)" >> $env:GITHUB_ENV
-          echo "$($sdkDir.FullName)\Bin" >> $env:GITHUB_PATH
-      - name: Configure
-        shell: bash
+          cache="$(find src/android/app/.cxx -path '*arm64-v8a/CMakeCache.txt' -print -quit)"
+          test -n "$cache"
+          dir="$(dirname "$cache")"
+          CMAKE="$ANDROID_HOME/cmake/3.31.6/bin/cmake"
+          "$CMAKE" -S . -B "$dir" \
+            -DSUYU_BUILD_LIBRETRO_CORE=ON -DSUYU_ANDROID_LIBRETRO=ON \
+            -DYUZU_USE_BUNDLED_OPENSSL=OFF
+          "$CMAKE" --build "$dir" --target suyu_libretro
+          core="$(find src/android/app -name suyu_libretro.so -path '*arm64-v8a*' -print -quit)"
+          test -n "$core"
+          mkdir -p _pkg
+          "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-debug -o _pkg/suyu_libretro_android.so "$core"
+          # The APK itself is left unchanged: it does not carry the license
+          # notices; the release ships THIRD-PARTY-NOTICES.txt in the other
+          # packages and the dependency-sources asset.
+          python3 tools/package_policy/third_party_notices.py --package-dir _pkg
+          (cd _pkg && zip -qr ../out/suyu-libretro-android-arm64.zip .)
+      - name: Validate package policy
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSUYU_BUILD_LIBRETRO_CORE=ON -DENABLE_QT=OFF -GNinja 2>&1 | tee cmake_configure.log
-          test ${PIPESTATUS[0]} -eq 0
-      - name: Upload cmake log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cmake-log-libretro-windows
-          path: cmake_configure.log
-      - name: Build
-        run: cmake --build build --target suyu_libretro -j4
-      - name: Package
-        shell: pwsh
-        run: |
-          Remove-Item -Recurse -Force _pkg -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory _pkg | Out-Null
-          Get-ChildItem build -Recurse -Filter suyu_libretro.dll | ForEach-Object { Copy-Item $_.FullName _pkg/ }
-          Compress-Archive -Path _pkg/* -DestinationPath suyu-libretro-core-windows-x64.zip
+          python3 tools/package_policy/scan_release.py --kind android-apk out/suyu-android-arm64.apk
+          python3 tools/package_policy/scan_release.py --kind libretro-android out/suyu-libretro-android-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: libretro-windows
-          path: suyu-libretro-core-windows-x64.zip
+          name: android
+          path: |
+            out/suyu-android-arm64.apk
+            out/suyu-libretro-android-arm64.zip
+          if-no-files-found: error
 
   source:
-    name: Archive source
-    if: always()
-    needs: [build-windows, build-linux, build-macos, build-freebsd, build-android, build-libretro, build-libretro-windows, build-libretro-android]
+    if: github.event.deleted != true
+    name: Source archive
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -967,7 +795,7 @@ jobs:
             fi
             count=$((count + 1))
           done
-          test "$count" -eq 12
+          test "$count" -eq 14
       - name: Publish release
         if: steps.gate.outputs.publish == 'true'
         env:

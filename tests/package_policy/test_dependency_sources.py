@@ -24,6 +24,17 @@ def find(name):
     return next(i for i in ITEMS if name in i['names'])
 
 
+def plan_for(entries):
+    """The plan for a tree whose root cpmfile.json holds only these entries."""
+    with tempfile.TemporaryDirectory() as temp:
+        for rel, _ in collector.CPMFILES:
+            path = Path(temp) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{}', encoding='utf-8')
+        (Path(temp) / 'cpmfile.json').write_text(json.dumps(entries), encoding='utf-8')
+        return collector.build_plan(temp)
+
+
 class PlanTests(unittest.TestCase):
     def test_source_entry_url_and_hash(self):
         fmt = find('fmt')
@@ -53,9 +64,10 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(vvl['artifact_sha512'])
 
     def test_other_git_host(self):
-        tzdb = find('tzdb')
-        self.assertEqual(tzdb['git_host'], 'git.eden-emu.dev')
-        self.assertEqual(tzdb['url'], 'https://git.eden-emu.dev/eden-emu/tzdb_to_nx/archive/230326.tar.gz')
+        entry = plan_for({'other': {
+            'repo': 'eden-emu/other', 'git_host': 'git.eden-emu.dev', 'version': '230326'}})['items'][0]
+        self.assertEqual(entry['git_host'], 'git.eden-emu.dev')
+        self.assertEqual(entry['url'], 'https://git.eden-emu.dev/eden-emu/other/archive/230326.tar.gz')
 
     def test_ci_prebuilt_entries_have_scripts_and_upstream(self):
         scripts = find('ffmpeg-ci')
@@ -78,7 +90,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(len({i['file'] for i in ITEMS}), len(ITEMS))
         self.assertEqual(len(find('biscuit')['origin']), 2)  # root and dynarmic cpmfile
-        self.assertIn('ffmpeg-ci-upstream', find('ffmpeg')['names'])
+        same_commit = plan_for({
+            'ffmpeg': {'repo': 'FFmpeg/FFmpeg', 'version': 'c7b5f1537d'},
+            'ffmpeg-ci': {'ci': True, 'repo': 'crueter-ci/FFmpeg', 'version': '8.0.1-c7b5f1537d'}})['items']
+        self.assertIn(['ffmpeg', 'ffmpeg-ci-upstream'], [i['names'] for i in same_commit])
 
     def test_dynarmic_and_qt_common_entries(self):
         mcl = find('mcl')
@@ -99,15 +114,8 @@ class PlanTests(unittest.TestCase):
             self.assertIn(host, collector.ALLOWED_HOSTS)
 
     def test_unknown_ci_entry_is_refused(self):
-        with tempfile.TemporaryDirectory() as temp:
-            for rel, _ in collector.CPMFILES:
-                path = Path(temp) / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('{}', encoding='utf-8')
-            (Path(temp) / 'cpmfile.json').write_text(json.dumps(
-                {'mystery-ci': {'ci': True, 'repo': 'x/y', 'version': '1.0-abc'}}), encoding='utf-8')
-            with self.assertRaises(SystemExit):
-                collector.build_plan(temp)
+        with self.assertRaises(SystemExit):
+            plan_for({'mystery-ci': {'ci': True, 'repo': 'x/y', 'version': '1.0-abc'}})
 
     def test_disallowed_host_is_not_downloaded(self):
         with self.assertRaises(RuntimeError):
