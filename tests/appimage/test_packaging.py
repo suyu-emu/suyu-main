@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 import json
@@ -283,6 +284,19 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), b'pinned')
                 with self.assertRaises(ValueError):
                     fetch(first.as_uri(), root / 'other', '0' * 64)
+            bundle = root / 'bundle.tar.gz'
+            with tarfile.open(bundle, 'w:gz') as tar:
+                tar.add(second, 'sources/second')
+            for member, found in (('sources/second', True), ('sources/none', False)):
+                target = root / ('from-bundle-' + str(found))
+                with mock.patch.dict(build.MIRRORS, {first.as_uri(): (bundle.as_uri(), member)}):
+                    if found:
+                        fetch(first.as_uri(), target, digest)
+                        self.assertEqual(target.read_bytes(), b'pinned')
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'published sources'):
+                            fetch(first.as_uri(), target, digest)
+                        self.assertFalse(target.exists())
 
     def test_offscreen_plugin_explicitly_deployed(self):
         env = deployment_env('private-qmake')

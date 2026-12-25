@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import struct
+import tarfile
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
@@ -132,10 +133,17 @@ def restore_runtime_digest(artifact, runtime_file, expected_size, expected_sha25
                 tool_prefix_sha256=hashlib.sha256(built).hexdigest())
 
 
-# Official second locations for pinned files whose first one is unreliable.
+# Second locations for pinned files that GitHub's runners can't always fetch
+# from the first: a URL, or the URL of a published source bundle and a member.
+PUBLISHED_SOURCES = ('https://github.com/suyu-emu/suyu-main/releases/download/v0.1.4/'
+                     'suyu-v14.1.0-appimage-sources.tar.gz')
 MIRRORS = {
     'https://zlib.net/fossils/zlib-1.3.2.tar.gz':
         'https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz',
+    'https://musl.libc.org/releases/musl-1.2.5.tar.gz':
+        (PUBLISHED_SOURCES, 'suyu-v14.1.0-dependency-sources/musl-1.2.5.tar.gz'),
+    'https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz':
+        (PUBLISHED_SOURCES, 'suyu-v14.1.0-dependency-sources/gcc-14.2.0.tar.xz'),
 }
 
 
@@ -146,17 +154,26 @@ def fetch(url, path, digest):
         except (OSError, ValueError):
             if url not in MIRRORS:
                 raise
-            download(MIRRORS[url], path, digest)
+            mirror = MIRRORS[url]
+            download(*((mirror, path, digest) if isinstance(mirror, str)
+                       else (mirror[0], path, digest, mirror[1])))
     if sha(path) != digest:
         raise ValueError('SHA256 mismatch: ' + str(path))
     return path
 
 
-def download(url, path, digest):
+def download(url, path, digest, member=None):
     """Leave path in place only when it holds the pinned bytes."""
     try:
         with urllib.request.urlopen(url, timeout=120) as source, path.open('xb') as target:
-            shutil.copyfileobj(source, target)
+            if member is None:
+                shutil.copyfileobj(source, target)
+            else:
+                with tarfile.open(fileobj=source, mode='r|gz') as bundle:
+                    entry = next((e for e in bundle if e.name == member and e.isfile()), None)
+                    if entry is None:
+                        raise ValueError('missing from published sources: ' + member)
+                    shutil.copyfileobj(bundle.extractfile(entry), target)
         if sha(path) != digest:
             raise ValueError('SHA256 mismatch: ' + url)
     except BaseException:
