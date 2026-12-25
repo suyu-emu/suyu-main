@@ -237,6 +237,53 @@ class Packaging(unittest.TestCase):
                 if result_dir.exists():
                     result_dir.chmod(0o755)
 
+    def test_published_runtime_must_match_the_lock(self):
+        payload = b'published runtime fixture'
+        lock_text = json.dumps({'sha256': hashlib.sha256(payload).hexdigest(), 'size': len(payload)})
+        lock_hash = hashlib.sha256(lock_text.encode()).hexdigest()
+        good = dict(json.loads(lock_text), lock_sha256=lock_hash)
+        cases = [(payload, good, None),
+                 (b'x' * len(payload), good, 'reproducibility pin'),
+                 (payload, dict(good, lock_sha256='0' * 64), 'not bound'),
+                 (payload, dict(good, size=1), 'not bound')]
+        for prefix, receipt, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as d:
+                tools = Path(d) / 'tools'; tools.mkdir()
+                work = Path(d) / 'work'; work.mkdir()
+                (tools / 'runtime.lock.json').write_text(lock_text)
+                (tools / 'runtime-release.json').write_text('{"url": "https://example.invalid/a", "sha256": "0"}')
+
+                def fetch_fixture(url, target, expected):
+                    target.write_bytes(prefix + b'squashfs')
+                    return target
+
+                listing = mock.Mock(stdout=json.dumps({'runtime_build_receipt': receipt}).encode())
+                with mock.patch.object(runtime, 'HERE', tools), \
+                     mock.patch.object(runtime, 'fetch', side_effect=fetch_fixture), \
+                     mock.patch.object(runtime.subprocess, 'run', return_value=listing):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            runtime.from_release(work, json.loads(lock_text))
+                        self.assertFalse((work / 'runtime-receipt.json').exists())
+                    else:
+                        runtime.from_release(work, json.loads(lock_text))
+                        self.assertEqual((work / 'runtime-x86_64').read_bytes(), payload)
+                        self.assertEqual(json.loads((work / 'runtime-receipt.json').read_text()), good)
+
+    def test_fetch_uses_a_mirror_only_for_the_pinned_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); first = root / 'first'; second = root / 'second'
+            first.write_bytes(b'error page'); second.write_bytes(b'pinned')
+            digest = sha(second); target = root / 'target'
+            with self.assertRaises(ValueError):
+                fetch(first.as_uri(), target, digest)
+            self.assertFalse(target.exists())
+            with mock.patch.dict(build.MIRRORS, {first.as_uri(): second.as_uri()}):
+                fetch(first.as_uri(), target, digest)
+                self.assertEqual(target.read_bytes(), b'pinned')
+                with self.assertRaises(ValueError):
+                    fetch(first.as_uri(), root / 'other', '0' * 64)
+
     def test_offscreen_plugin_explicitly_deployed(self):
         env = deployment_env('private-qmake')
         self.assertEqual(env['EXTRA_PLATFORM_PLUGINS'], 'libqoffscreen.so')

@@ -10,6 +10,8 @@ Run from the repository on Ubuntu24.04 with Docker, Python3, binutils, patchelf,
     python3 tests/appimage/smoke.py _appimage/suyu-linux-x86_64.AppImage --report _appimage/smoke.json
     python3 -m unittest discover -s tests/appimage -v
 
+Alpine deletes retired package revisions, so the locked rebuild above only works while its CDN still has them. `runtime.py --from-release` instead takes the runtime from the AppImage pinned in runtime-release.json. It must match the SHA256 and size in runtime.lock.json, and its embedded build receipt must match the lock. The release workflow uses this.
+
 Destinations must be new. Release refs sanitize slashes to hyphens. Tagv0.0.14 emits _appimage/suyu-linux-x86_64.AppImage and _appimage/suyu-v0.0.14-appimage-sources.tar.gz. AppDir and sidecar appimage-provenance.json remain for audit. Source tar topdir is suyu-v0.0.14-dependency-sources; it is separate from existingCPMsourcebundle. No hand-authored source manifest is an input.
 
 Tool pins in tools.lock.json bind officiallinuxdeploy, Qtplugin and appimagetool asset/source/licensehashes. Toolarchives are verified before extraction/execution. Extractedtoolentrypoints and extractedQtplugin avoidFUSE. Separateappimagetool receives an explicitlocallybuiltruntime rather than automaticallyfetchinglatest. Officialreferences: https://docs.appimage.org/packaging-guide/from-source/linuxdeploy-user-guide.html ; https://github.com/linuxdeploy/linuxdeploy-plugin-qt ; https://github.com/AppImage/appimagetool ; https://docs.appimage.org/user-guide/troubleshooting/fuse.html .

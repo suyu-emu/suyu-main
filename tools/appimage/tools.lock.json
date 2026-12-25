@@ -32,16 +32,15 @@
     },
     {
       "repo": "AppImage/appimagetool",
-      "tag": "continuous",
-      "commit": "854e19e951900cf141245b384d45735942521abe",
-      "asset_id": 610035789,
+      "tag": "1.9.1",
+      "commit": "8c8c91f762b412a19f4e8d2c4b35afb98f2d7c81",
       "name": "appimagetool-x86_64.AppImage",
-      "url": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
-      "sha256": "95cbe7cce9717fce90c484e34052ee7c7f1d7635b33c12525b4776826a7d29b6",
+      "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+      "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
       "size": 15092216,
-      "source_url": "https://github.com/AppImage/appimagetool/archive/854e19e951900cf141245b384d45735942521abe.tar.gz",
-      "source_sha256": "7200596649df2834154de6a8c9581632fa41ba0debbe53b9776472635c7704e8",
-      "license_url": "https://raw.githubusercontent.com/AppImage/appimagetool/854e19e951900cf141245b384d45735942521abe/LICENSE",
+      "source_url": "https://github.com/AppImage/appimagetool/archive/8c8c91f762b412a19f4e8d2c4b35afb98f2d7c81.tar.gz",
+      "source_sha256": "ea8f1e90fb14730a9d64ea2d8bd1ae21c22b595f613ee4383338535781984ba8",
+      "license_url": "https://raw.githubusercontent.com/AppImage/appimagetool/8c8c91f762b412a19f4e8d2c4b35afb98f2d7c81/LICENSE",
       "license_sha256": "d726eb47bb96b7e7f8971a1431575ab4fd8780b5d2efde3552c70ef71469015f"
     },
     {

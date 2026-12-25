@@ -1,0 +1,5 @@
+{
+  "schema": "suyu-appimage-runtime-release-v1",
+  "url": "https://github.com/suyu-emu/suyu-main/releases/download/v0.1.4/suyu-linux-x86_64.AppImage",
+  "sha256": "8e205d52b5811460fdbe69a7b4d55063d4a2d587a9a170ae5be78df050ffabaf"
+}

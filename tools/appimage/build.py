@@ -132,13 +132,36 @@ def restore_runtime_digest(artifact, runtime_file, expected_size, expected_sha25
                 tool_prefix_sha256=hashlib.sha256(built).hexdigest())
 
 
+# Official second locations for pinned files whose first one is unreliable.
+MIRRORS = {
+    'https://zlib.net/fossils/zlib-1.3.2.tar.gz':
+        'https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz',
+}
+
+
 def fetch(url, path, digest):
     if not path.exists():
-        with urllib.request.urlopen(url, timeout=120) as source, path.open('xb') as target:
-            shutil.copyfileobj(source, target)
+        try:
+            download(url, path, digest)
+        except (OSError, ValueError):
+            if url not in MIRRORS:
+                raise
+            download(MIRRORS[url], path, digest)
     if sha(path) != digest:
         raise ValueError('SHA256 mismatch: ' + str(path))
     return path
+
+
+def download(url, path, digest):
+    """Leave path in place only when it holds the pinned bytes."""
+    try:
+        with urllib.request.urlopen(url, timeout=120) as source, path.open('xb') as target:
+            shutil.copyfileobj(source, target)
+        if sha(path) != digest:
+            raise ValueError('SHA256 mismatch: ' + url)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def inventory(root):

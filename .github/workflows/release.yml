@@ -168,7 +168,7 @@ jobs:
         id: appimage_build
         run: |
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          python3 tools/appimage/runtime.py --work-dir _appimage-runtime
+          python3 tools/appimage/runtime.py --from-release --work-dir _appimage-runtime
           python3 tools/appimage/build.py \
             --package-dir _pkg --work-dir _appimage \
             --runtime-dir _appimage-runtime \

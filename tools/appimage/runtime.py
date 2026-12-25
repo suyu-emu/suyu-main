@@ -9,16 +9,48 @@ import subprocess
 from build import HERE, fetch, sha
 
 
+def from_release(work, lock):
+    """Take the runtime and its build receipt from the pinned published AppImage.
+
+    Alpine deletes retired package revisions, so the locked build environment
+    can no longer be downloaded. The published runtime is the reproducible
+    build itself: it must match the same hash that a rebuild has to match.
+    """
+    release = json.loads((HERE / 'runtime-release.json').read_text())
+    image = fetch(release['url'], work / 'release.AppImage', release['sha256'])
+    staged = work / 'runtime-x86_64'
+    with image.open('rb') as stream:
+        staged.write_bytes(stream.read(lock['size']))
+    staged.chmod(0o755)
+    if sha(staged) != lock['sha256'] or staged.stat().st_size != lock['size']:
+        raise ValueError('published runtime differs from reproducibility pin')
+    sources = json.loads(subprocess.run(
+        ['unsquashfs', '-o', str(lock['size']), '-cat', str(image),
+         'usr/share/suyu/distribution-sources.json'],
+        stdout=subprocess.PIPE, check=True).stdout)
+    receipt = sources['runtime_build_receipt']
+    if receipt.get('lock_sha256') != sha(HERE / 'runtime.lock.json') or \
+            any(receipt.get(key) != value for key, value in lock.items()):
+        raise ValueError('published build receipt is not bound to the runtime lock')
+    image.unlink()
+    (work / 'runtime-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    print(staged)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--docker', default='docker')
+    p.add_argument('--from-release', action='store_true',
+                   help='reuse the pinned runtime from a published AppImage instead of rebuilding it')
     a = p.parse_args()
     lock = json.loads((HERE / 'runtime.lock.json').read_text())
     if sha(HERE / 'runtime-build.sh') != lock['recipe_sha256']:
         raise ValueError('runtime build recipe differs from reviewed lock')
     a.work_dir.mkdir(parents=True, exist_ok=False)
     work = a.work_dir.resolve()
+    if a.from_release:
+        return from_release(work, lock)
     inputs = work / 'inputs'; inputs.mkdir()
     apks = work / 'apks'; apks.mkdir()
     for entry in lock['sources']:
