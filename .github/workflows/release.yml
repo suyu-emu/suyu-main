@@ -118,6 +118,11 @@ jobs:
           V=3.31.6
           curl -fsSL -o /tmp/cmake.tar.gz \
             "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-$(uname -m).tar.gz"
+          case "$(uname -m)" in
+            x86_64) sha=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf ;;
+            aarch64) sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e ;;
+          esac
+          echo "$sha  /tmp/cmake.tar.gz" | sha256sum -c
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
@@ -443,6 +448,11 @@ jobs:
           V=3.31.6
           curl -fsSL -o /tmp/cmake.tar.gz \
             "https://github.com/Kitware/CMake/releases/download/v${V}/cmake-${V}-linux-$(uname -m).tar.gz"
+          case "$(uname -m)" in
+            x86_64) sha=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf ;;
+            aarch64) sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e ;;
+          esac
+          echo "$sha  /tmp/cmake.tar.gz" | sha256sum -c
           sudo mkdir -p /opt/cmake
           sudo tar xzf /tmp/cmake.tar.gz -C /opt/cmake --strip-components=1
           echo /opt/cmake/bin >> "$GITHUB_PATH"
