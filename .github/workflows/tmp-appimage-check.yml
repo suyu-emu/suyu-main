@@ -21,10 +21,15 @@ jobs:
           mv "$(find dl -name '*.AppImage')" suyu.AppImage; chmod +x suyu.AppImage; sha256sum suyu.AppImage
           docker run --rm -v "$PWD:/w" fedora:44 bash -c '
             cat /etc/fedora-release
-            dnf -q -y install findutils binutils mesa-libGL mesa-libEGL mesa-vulkan-drivers vulkan-loader fontconfig libX11 libxcb libxkbcommon-x11 dejavu-sans-fonts pulseaudio-libs alsa-lib >/dev/null 2>&1
+            dnf -q -y install findutils binutils mesa-libGL mesa-libEGL mesa-vulkan-drivers vulkan-loader fontconfig libX11 libxcb libxkbcommon-x11 dejavu-sans-fonts pulseaudio-libs alsa-lib libglvnd-opengl fribidi >/dev/null 2>&1
             cd /tmp && /w/suyu.AppImage --appimage-extract >/dev/null; cd squashfs-root
             for f in usr/bin/suyu usr/bin/suyu-cmd; do echo "$f fix string: $(grep -c -a "Still waiting for service threads" $f)"; done
             ls usr/lib | grep -E "boost|avcodec|Qt6Core"
             echo "missing libraries:"; ldd usr/bin/suyu | grep "not found"
             QT_QPA_PLATFORM=offscreen timeout 20 /w/suyu.AppImage --appimage-extract-and-run > /tmp/log 2>&1; echo "exit $? (124 means still running after 20 s)"
             tail -20 /tmp/log; find / -name "suyu_log.txt" 2>/dev/null -exec head -12 {} \;'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: suyu-linux-x86_64-AppImage
+          path: suyu.AppImage
+          if-no-files-found: error
