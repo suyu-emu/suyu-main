@@ -391,13 +391,15 @@ def write_multi_program_nsp(path) -> dict:
                 (0, 1, [(1, exefs), (0, make_romfs())]),
                 (2, 3, [(0, make_romfs("control.nacp", bytes(nacp)))])):
             nca = make_nca(title_id, content_type, sections)
+            if content_type == 0:
+                program_nca = nca
             digest = hashlib.sha256(nca).digest()
             entries.append((digest[:16].hex() + ".nca", nca))
             # hash, NCA ID, size, record type, ID offset
             records += (digest + digest[:16] + len(nca).to_bytes(6, "little") +
                         bytes([record_type, index]))
         programs.append({"title_id": title_id, "marker": marker,
-                         "build_id": build_id.ljust(0x20, b"\x00").hex()})
+                         "build_id": build_id.ljust(0x20, b"\x00").hex(), "nca": program_nca})
     cnmt = (struct.pack("<QIBBHHHB2sBI4x", COLLECTION_TITLE, 0, 0x80, 0, 0x10, 4, 0, 0,
                         b"\x00\x00", 1, 0) +
             struct.pack("<QQ", COLLECTION_TITLE | 0x800, 0) + records)

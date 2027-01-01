@@ -658,14 +658,25 @@ class Run:
                 other = programs[1 - index]['marker']
                 self.record(name + ': starts that program', program['marker'] in log and
                             other not in log, 'exit=%s' % code)
+                if index == 0:
+                    for version, accepted in (('12', True), ('12junk', False), ('4294967296', False)):
+                        code, output_text, log = self.launch(
+                            package, exe, keys_text=keys, args=['--app-version', version])
+                        self.record('launcher: --app-version %s is %s' % (
+                            version, 'accepted' if accepted else 'refused'),
+                            (program['marker'] in log) == accepted, 'exit=%s' % code)
         if not self.args.skip_aot:
             self.patched_program_scenario(rom, programs[1], keys)
+            # The same program in a file of its own has index 0, but still its own title ID.
+            nca = self.work / 'Program1.nca'
+            nca.write_bytes(programs[1]['nca'])
+            self.patched_program_scenario(nca, programs[1], keys, own_file=True)
             self.patched_portable_scenario(rom, programs[0])
 
-    def patched_program_scenario(self, rom, program, keys):
+    def patched_program_scenario(self, rom, program, keys, own_file=False):
         """The second program, recompiled with a mod filed under its own title ID and with its
         saves: the package must accept that mod at start, and hold both IDs' saves."""
-        name = 'collection: patched program 1 (hybrid)'
+        name = 'collection: patched program 1 %s(hybrid)' % ('in its own NCA ' if own_file else '')
         suyu = self.work / 'appdata' / 'suyu'
         own = '%016X' % program['title_id']
         application = '%016X' % (program['title_id'] - 1)
@@ -676,15 +687,17 @@ class Run:
             make_fixture.make_marker_ips(program['marker'], patched))
         user = suyu / 'nand' / 'user' / 'save' / ('0' * 16) / ('1'.zfill(32))
         for title in (own, application):
-            (user / title).mkdir(parents=True)
+            (user / title).mkdir(parents=True, exist_ok=True)
             (user / title / 'save.bin').write_text(title)
-        output = self.work / 'collection-patched'
-        status = self.export('hybrid', 'build', rom=rom, output=output, program_index=1,
-                             include_save=True)
+        output = self.work / ('collection-patched' + ('-nca' if own_file else ''))
+        status = self.export('hybrid', 'build', rom=rom, output=output,
+                             program_index=0 if own_file else 1, include_save=True)
         self.record(name + ' exports', status.get('success'), status.get('status', ''))
         packages = [p for p in output.iterdir() if p.is_dir()] if output.exists() else []
         if status.get('success') and len(packages) == 1:
             package = packages[0]
+            manifest = json.loads((package / 'aot_manifest.json').read_text())
+            self.record(name + ': records its mod', bool(manifest.get('baked_patches')))
             saves = {p.parent.name for p in (package / 'user' / 'nand').rglob('save.bin')}
             self.record(name + ": holds the program's and the application's saves",
                         saves == {own, application}, ', '.join(sorted(saves)))

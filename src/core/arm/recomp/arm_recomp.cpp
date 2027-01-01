@@ -1739,11 +1739,12 @@ bool ArmRecomp::EnterFallback() {
 #endif
 }
 
-HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
+HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread, bool single_step) {
 #ifdef SUYU_NO_JIT
     // Unreachable: EnterFallback never succeeds in this build. Kept so the one
     // call site needs no guard of its own.
     (void)thread;
+    (void)single_step;
     return HaltReason::PrefetchAbort;
 #else
     // The recompiled context is the single source of truth; the JIT is loaded
@@ -1763,7 +1764,8 @@ HaltReason ArmRecomp::RunFallback(Kernel::KThread* thread) {
     impl->fallback->SetContext(tctx);
     impl->fallback->SetTpidrroEl0(impl->ctx.tpidrro_el0);
 
-    const HaltReason hr = impl->fallback->RunThread(thread);
+    const HaltReason hr =
+        single_step ? impl->fallback->StepThread(thread) : impl->fallback->RunThread(thread);
 
     impl->fallback->GetContext(tctx);
     this->SetContext(tctx);
@@ -2421,12 +2423,23 @@ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
     }
     // Block granularity is the finest this backend can step: recompiled blocks
     // are straight-line C with no per-instruction re-entry point.
-    if (!impl->lookup) {
+    if (!impl->lookup || (HasRecompPrepareCallback() && !impl->explicitly_prepared)) {
         return HaltReason::BreakLoop;
+    }
+    // As in RunThread: an unresolved import returns 0 to its caller, and code
+    // without a block runs on the JIT, here one instruction at a time.
+    if (impl->ctx.pc == kUnresolvedImportTrap) {
+        impl->ctx.x[0] = 0;
+        impl->ctx.pc = impl->ctx.x[30];
+        impl->in_fallback = false;
+        return HaltReason::StepThread;
+    }
+    if (impl->in_fallback) {
+        return RunFallback(thread, true);
     }
     const RecompBlockFn block = impl->lookup(impl->ctx.pc);
     if (!block) {
-        return HaltReason::PrefetchAbort;
+        return EnterFallback() ? RunFallback(thread, true) : HaltReason::PrefetchAbort;
     }
     impl->ctx.halted = 0;
     impl->ctx.pending_svc = kNoPendingSvc;
@@ -2453,6 +2466,9 @@ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
         (static_cast<u32>(Impl::HostLoad(impl.get(), impl->ctx.pc, 4)) & 0xffffffe0U) == 0xd50b7520U) {
         LOG_CRITICAL(Core_ARM, "recomp: legacy unguarded IC IVAU refused while stepping at {:#x}", impl->ctx.pc);
         std::abort();
+    }
+    if (impl->ctx.halted == kHaltUnhandled) {
+        return EnterFallback() ? RunFallback(thread, true) : HaltReason::PrefetchAbort;
     }
     if (impl->ctx.pending_svc != kNoPendingSvc) {
         return HaltReason::SupervisorCall;

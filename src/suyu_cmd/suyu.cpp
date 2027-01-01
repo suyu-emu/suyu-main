@@ -1809,13 +1809,15 @@ int main(int argc, char** argv) {
                 const std::string str_arg(optarg);
                 const auto colon = str_arg.find(':');
                 const std::string numeric = str_arg.substr(0, colon);
-                try {
-                    app_version_override = static_cast<u32>(std::stoul(numeric));
-                } catch (const std::exception&) {
+                u32 version{};
+                const char* const end = numeric.data() + numeric.size();
+                const auto [parsed, error] = std::from_chars(numeric.data(), end, version);
+                if (error != std::errc{} || parsed != end) {
                     std::cout << "Invalid --app-version: " << str_arg
                               << " (expected <number>[:<display>])\n";
                     return 0;
                 }
+                app_version_override = version;
                 if (colon != std::string::npos) {
                     app_display_version_override = str_arg.substr(colon + 1);
                 }
@@ -2424,10 +2426,9 @@ int main(int argc, char** argv) {
                 }
                 u64 title_id = 0;
                 if (title.size() == 16 && title.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
-                    // The exported program's own ID: its mods are filed under that one.
-                    title_id = FileSys::GetBaseTitleIDWithProgramIndex(
-                        std::stoull(title, nullptr, 16),
-                        static_cast<u64>(RecordedProgramIndex(export_user_root)));
+                    // The exported program's own ID: its mods are filed under that one. A later
+                    // program exported from its own NCA records no index, so the ID is used as is.
+                    title_id = std::stoull(title, nullptr, 16);
                 } else if (portable_seal) {
                     // A portable package records no game file; its seal names the title, which is
                     // always the file's first program.
