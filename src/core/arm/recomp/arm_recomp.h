@@ -228,7 +228,7 @@ private:
     /// Runs the JIT fallback for one scheduling slice, syncing guest state in
     /// and back out, and returns to recompiled execution once the PC is covered
     /// again.
-    HaltReason RunFallback(Kernel::KThread* thread);
+    HaltReason RunFallback(Kernel::KThread* thread, bool single_step = false);
 
     struct Impl;
     std::unique_ptr<Impl> impl;
