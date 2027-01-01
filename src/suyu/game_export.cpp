@@ -3606,7 +3606,7 @@ QString GameExportDialog::RunAotPrecompile(const QString& exefs_dir,
         return {};
     }
     const FileSys::PatchManager patch_manager{
-        FileSys::GetBaseTitleIDWithProgramIndex(SelectedProgramId(), SelectedProgramIndex()),
+        SelectedProgramId(),
         system_.GetFileSystemController(),
         system_.GetContentProvider()};
     std::vector<FileSys::VirtualFile> patch_modules;
@@ -5335,13 +5335,12 @@ static bool WriteGameSourceRecord(const QString& package_root, const QString& ro
 // An exported game loads the update suyu has installed, or one bundled in the game file.
 // An update used from anywhere else (an SD card folder, a game-list folder) would not be
 // there when the package starts, so the export asks for it to be installed first.
-static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id,
-                                             std::size_t program_index) {
+static QString UpdateOutsideInstalledContent(Core::System& system, u64 program_id) {
     if (program_id == 0) {
         return {};
     }
-    const FileSys::PatchManager pm{FileSys::GetBaseTitleIDWithProgramIndex(program_id, program_index),
-                                   system.GetFileSystemController(), system.GetContentProvider()};
+    const FileSys::PatchManager pm{program_id, system.GetFileSystemController(),
+                                   system.GetContentProvider()};
     const auto update = pm.GetExeFSUpdate();
     if (!update || !update->slot || *update->slot == FileSys::ContentProviderUnionSlot::UserNAND ||
         *update->slot == FileSys::ContentProviderUnionSlot::SysNAND) {
@@ -6596,8 +6595,7 @@ void GameExportDialog::OnExport() {
 
     // The package will load this game's update from suyu's installed content or from the
     // game file itself; anything else would be missing when it starts.
-    if (const QString reason = UpdateOutsideInstalledContent(system_, export_program_id,
-                                                               program_index);
+    if (const QString reason = UpdateOutsideInstalledContent(system_, export_program_id);
         !reason.isEmpty() && !QFileInfo(rom_path).isDir()) {
         finish_failed(tr("Export stopped: %1").arg(reason));
         return;
